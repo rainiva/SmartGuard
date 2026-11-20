@@ -52,7 +52,14 @@ public static class Program
       e.Cancel = true;
       cts.Cancel();
     };
-    loop.RunAsync(cts.Token).GetAwaiter().GetResult();
+    try
+    {
+      loop.RunAsync(cts.Token).GetAwaiter().GetResult();
+    }
+    catch (OperationCanceledException) when (cts.IsCancellationRequested)
+    {
+      // Graceful shutdown via Ctrl+C returns exit code 0 without invoking crash handlers.
+    }
     return 0;
   }
 }

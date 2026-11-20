@@ -71,7 +71,15 @@ internal sealed class GuardianFirstRunInitializer
     }
 
     _writeLog(config, LogLevel.Info, "INIT: 请手动关闭 CABC 与节电模式降亮度");
-    File.WriteAllText(_initMarkerPath, DateTime.Now.ToString("s"));
+    try
+    {
+      File.WriteAllText(_initMarkerPath, DateTime.Now.ToString("s"));
+    }
+    catch (Exception ex)
+    {
+      _writeLog(config, LogLevel.Warn, $"INIT: 首次初始化标记写入失败（{ex.Message}），下次启动将重试");
+      return false;
+    }
     _writeLog(config, LogLevel.Info, "INIT: 首次初始化完成");
     return true;
   }

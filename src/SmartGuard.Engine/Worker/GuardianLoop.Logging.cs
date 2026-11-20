@@ -118,7 +118,10 @@ public sealed partial class GuardianLoop
   private LogBatchWriteResult WriteConsumerBatch(IReadOnlyList<LogEvent> events)
   {
     var before = _consumerRecovery.State;
-    var settings = CaptureLogSettings(LoadConfig());
+    GuardConfig? loadedConfig = null;
+    try { loadedConfig = LoadConfig(); }
+    catch { /* Isolate consumer config read so a transient error cannot permanently poison _consumerFailed. */ }
+    var settings = CaptureLogSettings(loadedConfig);
     MaintainSupplementalLogs();
     var result = _consumerRecovery.ExecuteWithRecovery(batch => WriteBatchToDisk(batch, settings), events, settings.StartupPath,
       primaryAvailable: settings.MainPath is not null && settings.MainRetention is not null);

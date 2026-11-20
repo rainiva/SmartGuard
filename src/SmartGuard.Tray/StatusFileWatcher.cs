@@ -4,14 +4,14 @@ internal sealed class StatusFileWatcher : IDisposable
 {
   private readonly FileSystemWatcher _watcher;
   private readonly Action _onChanged;
-  private DateTime _lastFireUtc = DateTime.MinValue;
+  private long _lastFireTick = long.MinValue;
 
   public StatusFileWatcher(string statusPath, Action onChanged)
   {
     _onChanged = onChanged;
     var directory = Path.GetDirectoryName(statusPath);
     var fileName = Path.GetFileName(statusPath);
-    if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(fileName))
+    if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(fileName) || !Directory.Exists(directory))
     {
       _watcher = new FileSystemWatcher { EnableRaisingEvents = false };
       return;
@@ -29,10 +29,12 @@ internal sealed class StatusFileWatcher : IDisposable
 
   private void OnChanged(object sender, FileSystemEventArgs e)
   {
-    var now = DateTime.UtcNow;
-    if ((now - _lastFireUtc).TotalMilliseconds < 250) return;
-    _lastFireUtc = now;
-    _onChanged();
+    var now = Environment.TickCount64;
+    var previous = Volatile.Read(ref _lastFireTick);
+    if (previous != long.MinValue && now - previous < 250) return;
+    if (Interlocked.CompareExchange(ref _lastFireTick, now, previous) != previous) return;
+    try { _onChanged(); }
+    catch { /* Watcher callbacks run on IOCP threads; isolate shutdown races. */ }
   }
 
   public void Dispose()

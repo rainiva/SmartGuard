@@ -111,8 +111,10 @@ public sealed partial class GuardianLoop
 
   // Single startup entry: probes the brightness capability the runner reads and performs the
   // one-time first-run alignment when the marker is absent.
-  internal void RunStartupInitialization(GuardConfig config)
-    => _firstRunInitializer.InitializeIfNeeded(config, ref _powerCfgBrightnessSupported);
+  internal void RunStartupInitialization(GuardConfig? config)
+  {
+    if (config is not null) _firstRunInitializer.InitializeIfNeeded(config, ref _powerCfgBrightnessSupported);
+  }
 
   public async Task RunAsync(CancellationToken cancellationToken = default)
   {
@@ -181,13 +183,7 @@ public sealed partial class GuardianLoop
   {
     if (!_powerSourceTransitions.Observe(isOnAc)) return;
 
-    var cfg = LoadConfig();
-    WriteLog(
-      cfg,
-      LogLevel.Info,
-      PowerEventFormatter.FormatMessage(isOnAc),
-      EventNameRegistry.PowerSourceChanged,
-      LogEventOutcome.Handled);
+    WriteLog(LoadConfig(), LogLevel.Info, PowerEventFormatter.FormatMessage(isOnAc),
+      EventNameRegistry.PowerSourceChanged, LogEventOutcome.Handled);
   }
-
 }

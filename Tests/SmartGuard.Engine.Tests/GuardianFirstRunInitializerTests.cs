@@ -91,6 +91,35 @@ public sealed class GuardianFirstRunInitializerTests
     Writes(native).Should().BeEmpty();
   }
 
+  [Fact]
+  public void Marker_write_failure_is_isolated_and_does_not_crash_startup()
+  {
+    var root = Path.Combine(Path.GetTempPath(), "SmartGuardFirstRunMarkerFail_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    try
+    {
+      var config = GuardConfig.CreateDefault(root);
+      var markerAsDir = Path.Combine(root, ".SmartGuard.initialized");
+      // A directory at the marker path causes File.WriteAllText to fail deterministically on Windows.
+      Directory.CreateDirectory(markerAsDir);
+      var logs = new List<string>();
+      var brightness = new BrightnessService(new WmiProbeProcess((_, _, _, _) =>
+        Task.FromResult(new PowerCfgCommandResult(true, false, 0, "SGWMI1|brightness|40", ""))));
+      var initializer = new GuardianFirstRunInitializer(markerAsDir, brightness, (_, _, message) => logs.Add(message));
+      var native = new FakePowrProfNative { ReadValue = (_, _, _) => (2, 0) };
+      var supported = true;
+
+      var completed = false;
+      Action act = () => PowerSchemeTestScope.WithNativeSync(native,
+        () => completed = initializer.InitializeIfNeeded(config, ref supported));
+
+      act.Should().NotThrow("failing to persist the init marker must not crash Engine startup");
+      completed.Should().BeFalse();
+      logs.Should().Contain(log => log.Contains("标记") && log.Contains("失败"));
+    }
+    finally { Directory.Delete(root, true); }
+  }
+
   private sealed record InitializerRun(GuardConfig Config, bool MarkerWritten, IReadOnlyList<string> Logs);
 
   private delegate void InitializerAction(GuardianFirstRunInitializer initializer, GuardConfig config);

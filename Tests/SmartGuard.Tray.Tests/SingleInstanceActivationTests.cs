@@ -32,4 +32,40 @@ public class SingleInstanceActivationTests
     cts.Cancel();
     serverTask.Wait(TimeSpan.FromSeconds(2)).Should().BeTrue();
   }
+
+  [Fact]
+  public void TryAcquire_recovers_ownership_when_previous_owner_abandoned_mutex()
+  {
+    var component = "Abandoned-" + Guid.NewGuid().ToString("N");
+    SingleInstanceGuard? abandonedHolder = null;
+    var worker = new Thread(() =>
+    {
+      // Acquire without releasing before thread exit to put the OS mutex into the abandoned state.
+      abandonedHolder = SingleInstanceGuard.TryAcquire(component);
+      abandonedHolder.IsOwner.Should().BeTrue();
+    });
+    worker.Start();
+    worker.Join(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+    try
+    {
+      using var recovered = SingleInstanceGuard.TryAcquire(component);
+      recovered.IsOwner.Should().BeTrue("a restarted instance must take over an abandoned mutex instead of crashing");
+
+      bool? contenderOwned = null;
+      var contenderThread = new Thread(() =>
+      {
+        using var contender = SingleInstanceGuard.TryAcquire(component);
+        contenderOwned = contender.IsOwner;
+      });
+      contenderThread.Start();
+      contenderThread.Join(TimeSpan.FromSeconds(5)).Should().BeTrue();
+      contenderOwned.Should().BeFalse("recovered ownership must still exclude concurrent instances");
+    }
+    finally
+    {
+      // Dispose the handle without releasing (thread already exited); ReleaseMutex catch ignores non-owner thread.
+      abandonedHolder?.Dispose();
+    }
+  }
 }

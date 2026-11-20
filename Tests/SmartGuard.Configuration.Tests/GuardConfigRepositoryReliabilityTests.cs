@@ -78,4 +78,74 @@ public class GuardConfigRepositoryReliabilityTests
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [Fact]
+    public async Task TryLoadDetailed_and_Save_are_thread_safe_under_concurrent_access()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "SmartGuardRepoConcurrent_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "SmartGuard.config.json");
+
+        try
+        {
+            var repo = new GuardConfigRepository(path);
+            repo.Save(GuardConfig.CreateDefault(dir));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1.5));
+            var exceptions = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+
+            var readers = Enumerable.Range(0, 4).Select(readerIndex => Task.Run(() =>
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var detailed = repo.TryLoadDetailed();
+                        if (detailed is null)
+                            throw new InvalidOperationException("TryLoadDetailed returned null under concurrent access.");
+                        var _loaded = repo.TryLoad();
+                    }
+                    catch (Exception ex)
+                    {
+                        exceptions.Enqueue(ex);
+                        cts.Cancel();
+                        return;
+                    }
+                }
+            })).ToArray();
+
+            var writers = Enumerable.Range(0, 2).Select(writerIndex => Task.Run(() =>
+            {
+                var i = 0;
+                while (!cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        if (writerIndex == 0)
+                        {
+                            var cfg = GuardConfig.CreateDefault(dir);
+                            cfg.CheckIntervalSec = 10 + (i++ % 20);
+                            repo.Save(cfg);
+                        }
+                        else
+                        {
+                            repo.SetManualHighPerformanceUntil(DateTime.UtcNow.AddMinutes(5 + (i++ % 10)));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        exceptions.Enqueue(ex);
+                        cts.Cancel();
+                        return;
+                    }
+                }
+            })).ToArray();
+
+            await Task.WhenAll(readers.Concat(writers));
+            exceptions.Should().BeEmpty("shared repository reads and concurrent writes must not race or fail");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

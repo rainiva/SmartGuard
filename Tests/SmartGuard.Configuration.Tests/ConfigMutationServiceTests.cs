@@ -101,4 +101,90 @@ public class ConfigMutationServiceTests
       Directory.Delete(dir, true);
     }
   }
+
+  [Fact]
+  public void SetPaused_refuses_to_overwrite_existing_corrupt_or_locked_config()
+  {
+    var dir = Path.Combine(Path.GetTempPath(), "sg-mutation-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    var path = SmartGuardPaths.ConfigFile(dir);
+    var repository = new GuardConfigRepository(path);
+    var mutations = new ConfigMutationService(repository);
+
+    try
+    {
+      const string corruptContent = "{ \"CheckIntervalSec\": 42, broken json";
+      File.WriteAllText(path, corruptContent);
+      var corruptBytes = File.ReadAllBytes(path);
+
+      Action mutateCorrupt = () => mutations.SetPaused(true, dir, SmartGuardPaths.StartupLogFile(dir));
+      mutateCorrupt.Should().Throw<Exception>();
+      File.ReadAllBytes(path).Should().Equal(corruptBytes,
+        "a corrupt existing config must never be overwritten with defaults on SetPaused");
+
+      var custom = GuardConfig.CreateDefault(dir);
+      custom.CheckIntervalSec = 42;
+      custom.LowBatteryPercent = 17;
+      repository.Save(custom);
+      var customBytes = File.ReadAllBytes(path);
+
+      using (var exclusiveLock = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+      {
+        Action mutateLocked = () => mutations.SetPaused(true, dir, SmartGuardPaths.StartupLogFile(dir));
+        mutateLocked.Should().Throw<IOException>();
+      }
+
+      File.ReadAllBytes(path).Should().Equal(customBytes,
+        "a temporarily locked existing config must never be overwritten with defaults on SetPaused");
+      new GuardConfigRepository(path).TryLoad()!.LowBatteryPercent.Should().Be(17);
+    }
+    finally
+    {
+      Directory.Delete(dir, true);
+    }
+  }
+
+  [Fact]
+  public void SetManualHighPerformanceUntil_refuses_to_overwrite_existing_corrupt_or_locked_config()
+  {
+    var dir = Path.Combine(Path.GetTempPath(), "sg-mutation-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    var path = SmartGuardPaths.ConfigFile(dir);
+    var repository = new GuardConfigRepository(path);
+    var mutations = new ConfigMutationService(repository);
+
+    try
+    {
+      const string corruptContent = "{ \"CheckIntervalSec\": 37, broken";
+      File.WriteAllText(path, corruptContent);
+      var corruptBytes = File.ReadAllBytes(path);
+
+      Action mutateCorrupt = () => mutations.SetManualHighPerformanceUntil(DateTime.Now.AddHours(1));
+      mutateCorrupt.Should().Throw<Exception>();
+      File.ReadAllBytes(path).Should().Equal(corruptBytes,
+        "a corrupt existing config must never be overwritten with a partial single-key JSON");
+
+      var custom = GuardConfig.CreateDefault(dir);
+      custom.CheckIntervalSec = 37;
+      custom.BalancedThresholdSec = 480;
+      repository.Save(custom);
+      var customBytes = File.ReadAllBytes(path);
+
+      using (var exclusiveLock = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+      {
+        Action mutateLocked = () => mutations.SetManualHighPerformanceUntil(DateTime.Now.AddHours(1));
+        mutateLocked.Should().Throw<IOException>();
+      }
+
+      File.ReadAllBytes(path).Should().Equal(customBytes,
+        "a temporarily locked existing config must never be overwritten with a partial JSON");
+      var reloaded = new GuardConfigRepository(path).TryLoad()!;
+      reloaded.CheckIntervalSec.Should().Be(37);
+      reloaded.BalancedThresholdSec.Should().Be(480);
+    }
+    finally
+    {
+      Directory.Delete(dir, true);
+    }
+  }
 }

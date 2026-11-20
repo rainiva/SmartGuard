@@ -162,6 +162,10 @@ public sealed partial class GuardianLoop
     {
       await _cycleCoordinator.RunCycleAsync(directive, intervalSeconds, cancellationToken);
     }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+      throw;
+    }
     catch (Exception ex)
     {
       _cycleCoordinator.NoteCycleFailure(intervalSeconds);

@@ -70,8 +70,13 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     _statusWatcher = new StatusFileWatcher(statusPath, () =>
     {
-      if (_invokeSink.IsHandleCreated)
-        _invokeSink.BeginInvoke(ScheduleRefresh);
+      try
+      {
+        if (!_invokeSink.IsDisposed && _invokeSink.IsHandleCreated)
+          _invokeSink.BeginInvoke(ScheduleRefresh);
+      }
+      catch (ObjectDisposedException) { }
+      catch (InvalidOperationException) { }
     });
 
     _timer = new System.Windows.Forms.Timer { Interval = 5000 };
@@ -84,12 +89,13 @@ public sealed class TrayApplicationContext : ApplicationContext
   {
     if (disposing)
     {
-      _statusWatcher.Dispose();
-      _invokeSink.Dispose();
       _timer.Stop();
+      _statusWatcher.Dispose();
+      _refreshScheduler.Dispose();
       _timer.Dispose();
       _notifyIcon.Visible = false;
       _notifyIcon.Dispose();
+      _invokeSink.Dispose();
     }
 
     base.Dispose(disposing);
