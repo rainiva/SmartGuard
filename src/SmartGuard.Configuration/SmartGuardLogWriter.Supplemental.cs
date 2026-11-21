@@ -73,7 +73,8 @@ public static partial class SmartGuardLogWriter
       if (currentBytes > 0 && (currentBytes + bytes > maxBytes || File.GetLastWriteTime(path).Date < at.Date)
           && !RotateSupplemental(path, File.GetLastWriteTime(path))) return false;
       if (!AppendOnce(path, batch)) return false;
-      PruneSupplementalArchives(path, at, out _);
+      try { PruneSupplementalArchives(path, at, out _); }
+      catch { /* 清理失败不得反转已成功追加的批次返回值，防止上层重复双写。 */ }
       return true;
     });
   }
@@ -149,35 +150,45 @@ public static partial class SmartGuardLogWriter
   {
     // Reuse the canonical monotonic sequence allocator so newer rotations always sort after older ones.
     var archive = LogArchivePlanner.AllocateArchivePath(path, DateOnly.FromDateTime(now));
-    File.Move(path, archive);
+    MoveWithTransientRetry(path, archive);
     return true;
   }
 
   private static bool PruneSupplementalArchives(string path, DateTime now, out int examined)
   {
     examined = 0;
-    var directory = Path.GetDirectoryName(path);
-    if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return true;
-    var prefix = Path.GetFileName(path) + ".";
-    var candidates = Directory.EnumerateFiles(directory, prefix + "*.bak").Take(SupplementalLogPolicy.MaintenanceCandidateLimit).ToArray();
-    examined = candidates.Length;
-    var archives = new List<(string Path, DateOnly Date, int Sequence)>();
-    foreach (var candidate in candidates)
+    try
     {
-      if (!IsSupplementalArchive(path, candidate, out var date, out var sequence)) continue;
-      if (LogArchivePlanner.IsArchiveExpired(date, DateOnly.FromDateTime(now), SupplementalLogPolicy.Retention.RetainDays)
-          || new FileInfo(candidate).Length > SupplementalLogPolicy.Retention.MaxBytes)
-      { TryDeleteArchive(candidate); continue; }
-      archives.Add((candidate, date, sequence));
+      var directory = Path.GetDirectoryName(path);
+      if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return true;
+      var prefix = Path.GetFileName(path) + ".";
+      var candidates = Directory.EnumerateFiles(directory, prefix + "*.bak").Take(SupplementalLogPolicy.MaintenanceCandidateLimit).ToArray();
+      examined = candidates.Length;
+      var archives = new List<(string Path, DateOnly Date, int Sequence)>();
+      foreach (var candidate in candidates)
+      {
+        if (!IsSupplementalArchive(path, candidate, out var date, out var sequence)) continue;
+        long length;
+        try { length = new FileInfo(candidate).Length; }
+        catch { continue; }
+        if (LogArchivePlanner.IsArchiveExpired(date, DateOnly.FromDateTime(now), SupplementalLogPolicy.Retention.RetainDays)
+            || length > SupplementalLogPolicy.Retention.MaxBytes)
+        { TryDeleteArchive(candidate); continue; }
+        archives.Add((candidate, date, sequence));
+      }
+      foreach (var doomed in archives
+        .OrderByDescending(a => a.Date)
+        .ThenByDescending(a => a.Sequence)
+        .ThenByDescending(a => Path.GetFileName(a.Path), StringComparer.OrdinalIgnoreCase)
+        .Skip(SupplementalLogPolicy.Retention.MaxArchiveFiles))
+        TryDeleteArchive(doomed.Path);
+      // Conservatively incomplete at the cap; no 33rd candidate is inspected.
+      return candidates.Length < SupplementalLogPolicy.MaintenanceCandidateLimit;
     }
-    foreach (var doomed in archives
-      .OrderByDescending(a => a.Date)
-      .ThenByDescending(a => a.Sequence)
-      .ThenByDescending(a => Path.GetFileName(a.Path), StringComparer.OrdinalIgnoreCase)
-      .Skip(SupplementalLogPolicy.Retention.MaxArchiveFiles))
-      TryDeleteArchive(doomed.Path);
-    // Conservatively incomplete at the cap; no 33rd candidate is inspected.
-    return candidates.Length < SupplementalLogPolicy.MaintenanceCandidateLimit;
+    catch
+    {
+      return false;
+    }
   }
 
   internal static bool IsSupplementalArchive(string activePath, string archivePath, out DateOnly date)

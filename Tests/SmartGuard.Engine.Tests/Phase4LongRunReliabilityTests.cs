@@ -269,4 +269,30 @@ public class Phase4LongRunReliabilityTests : IDisposable
     act.Should().NotThrow("极端轮询间隔不得在计算下次截止时间时引发算术溢出");
     coordinator.ComputeWaitDelay().Should().BeLessThanOrEqualTo(TimeSpan.FromHours(1));
   }
+
+  [Fact]
+  public void GuardianLoop_WriteConsumerBatch_isolates_MaintainSupplementalLogs_errors_so_consumer_never_poisons()
+  {
+    var root = Path.GetFullPath(AppContext.BaseDirectory);
+    string? source = null;
+    for (var i = 0; i < 8; i++)
+    {
+      var candidate = Path.Combine(root, "src", "SmartGuard.Engine", "Worker", "GuardianLoop.Logging.cs");
+      if (File.Exists(candidate))
+      {
+        source = File.ReadAllText(candidate, System.Text.Encoding.UTF8);
+        break;
+      }
+      root = Path.GetFullPath(Path.Combine(root, ".."));
+    }
+
+    source.Should().NotBeNull();
+    var start = source!.IndexOf("private LogBatchWriteResult WriteConsumerBatch", StringComparison.Ordinal);
+    var end = source.IndexOf("private void MaintainSupplementalLogs", StringComparison.Ordinal);
+    start.Should().BeGreaterThan(-1);
+    end.Should().BeGreaterThan(start);
+    var batchMethod = source[start..end];
+    batchMethod.Should().MatchRegex(@"try\s*\{\s*MaintainSupplementalLogs\(\);\s*\}",
+      "MaintainSupplementalLogs 必须在消费批次内异常隔离，否则单次异常将永久毒化 LogPipeline._consumerFailed");
+  }
 }

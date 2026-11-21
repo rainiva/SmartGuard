@@ -79,7 +79,11 @@ internal static class GuardConfigAtomicFileWriter
           File.Move(temp, path);
         return;
       }
-      catch (IOException ex) when (attempt < 3 && IsTransientSharingConflict(ex))
+      catch (IOException ex) when (attempt < 4 && IsTransientSharingConflict(ex))
+      {
+        Thread.Sleep(15 * (attempt + 1));
+      }
+      catch (UnauthorizedAccessException) when (attempt < 4)
       {
         Thread.Sleep(15 * (attempt + 1));
       }

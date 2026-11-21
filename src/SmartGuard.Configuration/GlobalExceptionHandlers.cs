@@ -22,7 +22,7 @@ public static class GlobalExceptionHandlers
 
     TaskScheduler.UnobservedTaskException += (_, e) =>
     {
-      try { CrashRingBuffer.Instance.FlushToSync(CrashRingBuffer.CrashRingLogFile); } catch { }
+      // 运行在 GC Finalizer 线程：只记录本次未观察异常，不在此处同步刷写全量 CrashRingBuffer。
       CrashLogWriter.Write(component, mainLog, e.Exception, retention);
       e.SetObserved();
     };

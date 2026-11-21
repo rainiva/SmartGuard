@@ -173,7 +173,7 @@ public sealed class SettingsWindowController
       config,
       updatedConfig =>
       {
-        repository.Save(updatedConfig);
+        repository.SetLogRetentionDays(updatedConfig.LogRetentionDays);
         toastService.Show("日志保存时间已更新", false);
       });
 

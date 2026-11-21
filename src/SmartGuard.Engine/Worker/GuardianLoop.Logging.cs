@@ -125,7 +125,8 @@ public sealed partial class GuardianLoop
     try { loadedConfig = LoadConfig(); }
     catch { /* Isolate consumer config read so a transient error cannot permanently poison _consumerFailed. */ }
     var settings = CaptureLogSettings(loadedConfig);
-    MaintainSupplementalLogs();
+    try { MaintainSupplementalLogs(); }
+    catch { /* Isolate supplemental maintenance so a transient error cannot permanently poison _consumerFailed. */ }
     var result = _consumerRecovery.ExecuteWithRecovery(batch => WriteBatchToDisk(batch, settings), events, settings.StartupPath,
       primaryAvailable: settings.MainPath is not null && settings.MainRetention is not null);
     var after = _consumerRecovery.State;

@@ -89,4 +89,103 @@ public class Phase4LogPipelineAndReaderTests : IDisposable
       await pipeline.StopAsync();
     }
   }
+
+  [Fact]
+  public async Task StopHealthReporting_is_safe_under_concurrent_calls_and_late_callback_does_not_count_dropped_high()
+  {
+    var pipeline = new LogPipeline(
+      batch => LogBatchWriteResult.Primary(batch.Count),
+      new LogPipelineOptions { FlushIntervalMs = 20, MaxBatchSize = 50, ShutdownTimeoutMs = 2000 });
+    var health = new LogPipelineHealth();
+
+    pipeline.Start();
+    pipeline.StartHealthReporting(health, TimeSpan.FromMilliseconds(15));
+    await Task.Delay(60);
+
+    var stopTasks = Enumerable.Range(0, 8)
+      .Select(_ => Task.Run(() => pipeline.StopHealthReporting()))
+      .ToArray();
+    var stopAll = () => Task.WhenAll(stopTasks);
+    await stopAll.Should().NotThrowAsync("并发调用 StopHealthReporting 不得抛出 NullReferenceException/ObjectDisposedException");
+
+    var stopped = await pipeline.StopAsync();
+    stopped.Should().BeTrue();
+    pipeline.Diagnostics.DroppedHigh.Should().Be(0, "健康报告停止期间迟到的定时器回调不得污染 DroppedHigh");
+  }
+
+  [Fact]
+  public void CrashRingBuffer_Drain_does_not_deadlock_when_lock_is_held_by_another_thread()
+  {
+    var ring = new CrashRingBuffer(capacity: 10);
+    ring.Add("high-priority-entry");
+    var lockField = typeof(CrashRingBuffer).GetField("_lock",
+      System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    lockField.Should().NotBeNull();
+    var syncObj = lockField!.GetValue(ring)!;
+
+    using var lockEntered = new ManualResetEventSlim(false);
+    using var releaseLock = new ManualResetEventSlim(false);
+    var blocker = Task.Run(() =>
+    {
+      lock (syncObj)
+      {
+        lockEntered.Set();
+        releaseLock.Wait(TimeSpan.FromSeconds(5));
+      }
+    });
+
+    try
+    {
+      lockEntered.Wait(TimeSpan.FromSeconds(2)).Should().BeTrue();
+      var drainTask = Task.Run(() => ring.Drain());
+      drainTask.Wait(TimeSpan.FromSeconds(1)).Should().BeTrue(
+        "崩溃路径上另一线程持锁挂起时，Drain 必须有界放弃而非永久死锁，以确保后续 CrashLogWriter.Write 能够落盘");
+    }
+    finally
+    {
+      releaseLock.Set();
+      blocker.Wait(TimeSpan.FromSeconds(3));
+    }
+  }
+
+  [Fact]
+  public void GlobalExceptionHandlers_unobserved_task_exception_does_not_flush_full_crash_ring_on_finalizer()
+  {
+    var source = ReadRepoFile("src/SmartGuard.Configuration/GlobalExceptionHandlers.cs");
+    var idx = source.IndexOf("TaskScheduler.UnobservedTaskException", StringComparison.Ordinal);
+    idx.Should().BeGreaterThan(-1);
+    var handler = source[idx..];
+    handler.Should().NotContain("CrashRingBuffer.Instance.FlushToSync",
+      "UnobservedTaskException 运行在 GC Finalizer 线程，不应每次同步刷写全量 CrashRingBuffer");
+  }
+
+  [Fact]
+  public void SmartGuardLogWriter_isolates_supplemental_prune_errors_and_retries_transient_access_denied()
+  {
+    var mainSource = ReadRepoFile("src/SmartGuard.Configuration/SmartGuardLogWriter.cs");
+    var appendIdx = mainSource.IndexOf("private static bool AppendLinesInternal", StringComparison.Ordinal);
+    appendIdx.Should().BeGreaterThan(-1);
+    mainSource[appendIdx..].Should().Contain("UnauthorizedAccessException",
+      "杀毒软件扫描与 DELETE_PENDING 瞬态锁定常抛出 UnauthorizedAccessException，主日志写入应纳入重试");
+
+    var suppSource = ReadRepoFile("src/SmartGuard.Configuration/SmartGuardLogWriter.Supplemental.cs");
+    var pruneIdx = suppSource.IndexOf("private static bool PruneSupplementalArchives", StringComparison.Ordinal);
+    pruneIdx.Should().BeGreaterThan(-1);
+    suppSource[pruneIdx..].Should().Contain("catch",
+      "附加日志清理过程中的 FileInfo.Length/目录异常必须隔离，不得反转已成功的 AppendOnce 返回值");
+  }
+
+  private static string ReadRepoFile(string relativePath)
+  {
+    var root = Path.GetFullPath(AppContext.BaseDirectory);
+    for (var i = 0; i < 8; i++)
+    {
+      var candidate = Path.Combine(root, relativePath);
+      if (File.Exists(candidate))
+        return File.ReadAllText(candidate, Encoding.UTF8);
+      root = Path.GetFullPath(Path.Combine(root, ".."));
+    }
+
+    throw new FileNotFoundException(relativePath);
+  }
 }

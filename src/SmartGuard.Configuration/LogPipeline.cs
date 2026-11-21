@@ -199,29 +199,36 @@ public sealed class LogPipeline
     };
     timer.Elapsed += (_, _) =>
     {
+      if (State != LogPipelineState.Running)
+        return;
       try
       {
         var snapshot = health.TakeSnapshot(this);
         var logEvent = health.CreateHealthEvent(snapshot);
-        TryEnqueue(LogPriority.High, logEvent);
+        if (State == LogPipelineState.Running)
+          TryEnqueue(LogPriority.High, logEvent);
       }
       catch
       {
         // 健康报告异常绝不影响管线主路径
       }
     };
+    var previous = Interlocked.Exchange(ref _healthTimer, timer);
+    DisposeHealthTimer(previous);
     timer.Enabled = true;
-    _healthTimer = timer;
   }
 
   public void StopHealthReporting()
   {
-    if (_healthTimer != null)
-    {
-      _healthTimer.Enabled = false;
-      _healthTimer.Dispose();
-      _healthTimer = null;
-    }
+    var timer = Interlocked.Exchange(ref _healthTimer, null);
+    DisposeHealthTimer(timer);
+  }
+
+  private static void DisposeHealthTimer(System.Timers.Timer? timer)
+  {
+    if (timer is null) return;
+    try { timer.Enabled = false; } catch { /* 忽略停用竞争 */ }
+    try { timer.Dispose(); } catch { /* 忽略重复释放竞争 */ }
   }
 
   public async Task<bool> StopAsync()

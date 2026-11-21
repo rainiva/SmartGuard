@@ -54,7 +54,7 @@ public sealed class GuardConfigRepository
         ApplyThemeMigration(result, obj);
         ApplyLogViewPreferencesMigration(result, obj);
         if (RemoveRetiredSecretFields(obj))
-          TryPersistRetiredFieldCleanup(obj);
+          TryPersistRetiredFieldCleanup();
       }
 
       var detailed = result is null
@@ -138,6 +138,52 @@ public sealed class GuardConfigRepository
         return;
 
       WriteNode(content);
+    });
+  }
+
+  /// <summary>
+  /// 在跨进程/多页面保存时保留磁盘上由其他入口（Tray 暂停、手动高性能、关于页日志保留天数）
+  /// 提交且本次并未修改的字段，防止陈旧内存快照覆写引发丢更新（Lost Update）。
+  /// </summary>
+  internal void SavePreservingUnchangedExternalFields(GuardConfig newConfig, GuardConfig previous)
+  {
+    GuardConfigAtomicFileWriter.WithWriteLock(_configPath, () =>
+    {
+      var node = LoadOrCreateNode();
+      var preservePaused = previous.Paused == newConfig.Paused && node.TryGetPropertyValue("Paused", out var diskPaused)
+        ? diskPaused?.DeepClone() : null;
+      var preserveManualUntil = previous.ManualHighPerformanceUntil == newConfig.ManualHighPerformanceUntil
+        && node.TryGetPropertyValue("ManualHighPerformanceUntil", out var diskManualUntil)
+        ? diskManualUntil?.DeepClone() : null;
+      var preserveLogRetention = previous.LogRetentionDays == newConfig.LogRetentionDays
+        && node.TryGetPropertyValue("LogRetentionDays", out var diskLogRetention)
+        ? diskLogRetention?.DeepClone() : null;
+
+      ApplyConfig(node, newConfig);
+
+      if (preservePaused is not null)
+        node["Paused"] = preservePaused;
+      if (preserveManualUntil is not null)
+        node["ManualHighPerformanceUntil"] = preserveManualUntil;
+      if (preserveLogRetention is not null)
+        node["LogRetentionDays"] = preserveLogRetention;
+
+      var content = node.ToJsonString(WriteOptions);
+      if (File.Exists(_configPath) && TryReadSharedText(_configPath, out var existing) && existing == content)
+        return;
+
+      WriteNode(content);
+    });
+  }
+
+  public void SetLogRetentionDays(int days)
+  {
+    var clamped = Math.Clamp(days, 1, 365);
+    GuardConfigAtomicFileWriter.WithWriteLock(_configPath, () =>
+    {
+      var node = LoadExistingNodeStrictOrCreateWhenMissing();
+      node["LogRetentionDays"] = clamped;
+      WriteNode(node);
     });
   }
 
@@ -328,11 +374,17 @@ public sealed class GuardConfigRepository
   private static bool RemoveRetiredSecretFields(JsonObject node)
     => RetiredSecretFieldRegistry.RemoveFrom(node);
 
-  private void TryPersistRetiredFieldCleanup(JsonObject node)
+  private void TryPersistRetiredFieldCleanup()
   {
     try
     {
-      WriteNodeWithoutCacheInvalidation(node.ToJsonString(WriteOptions));
+      GuardConfigAtomicFileWriter.WithWriteLock(_configPath, () =>
+      {
+        if (!File.Exists(_configPath)) return;
+        if (JsonNode.Parse(ReadSharedText(_configPath)) is not JsonObject latest) return;
+        if (!RemoveRetiredSecretFields(latest)) return;
+        WriteNodeWithoutCacheInvalidation(latest.ToJsonString(WriteOptions));
+      });
     }
     catch
     {

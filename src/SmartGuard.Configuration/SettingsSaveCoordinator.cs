@@ -9,7 +9,7 @@ public static class SettingsSaveCoordinator
     var pauseMsg = PauseGuardMessages.GetLogMessage(previous.Paused, newConfig.Paused);
     try
     {
-      repository.Save(newConfig);
+      repository.SavePreservingUnchangedExternalFields(newConfig, previous);
     }
     catch
     {

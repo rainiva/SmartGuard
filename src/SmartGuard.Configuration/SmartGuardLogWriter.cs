@@ -107,7 +107,8 @@ public static partial class SmartGuardLogWriter
 
   private static bool AppendLinesInternal(string path, IReadOnlyList<string> lines)
   {
-    for (var attempt = 0; attempt < 3; attempt++)
+    int[] delaysMs = [20, 40, 80, 120];
+    for (var attempt = 0; ; attempt++)
     {
       try
       {
@@ -117,13 +118,15 @@ public static partial class SmartGuardLogWriter
           sw.WriteLine(line);
         return true;
       }
-      catch (IOException)
+      catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < delaysMs.Length)
       {
-        Thread.Sleep(20);
+        Thread.Sleep(delaysMs[attempt]);
+      }
+      catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+      {
+        return false;
       }
     }
-
-    return false;
   }
 
   private static void PrepareConfiguredLog(string logPath, LogRetentionPolicy retention, DateTime now)
@@ -152,7 +155,24 @@ public static partial class SmartGuardLogWriter
     var dir = Path.GetDirectoryName(archivePath);
     if (!string.IsNullOrEmpty(dir))
       Directory.CreateDirectory(dir);
-    File.Move(logPath, archivePath);
+    MoveWithTransientRetry(logPath, archivePath);
+  }
+
+  internal static void MoveWithTransientRetry(string sourcePath, string destinationPath)
+  {
+    int[] delaysMs = [20, 40, 80];
+    for (var attempt = 0; ; attempt++)
+    {
+      try
+      {
+        File.Move(sourcePath, destinationPath);
+        return;
+      }
+      catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < delaysMs.Length)
+      {
+        Thread.Sleep(delaysMs[attempt]);
+      }
+    }
   }
 
   private static void PruneExpiredArchives(string logPath, int retainDays, DateTime now)
