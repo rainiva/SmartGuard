@@ -238,14 +238,24 @@ public sealed class SettingsWindowController
 
   public void Activate()
   {
-    _window.Dispatcher.Invoke(() =>
+    if (_window.Dispatcher.HasShutdownStarted || _window.Dispatcher.HasShutdownFinished)
+      return;
+
+    void BringUp()
     {
+      if (!_window.IsLoaded && _window.Dispatcher.HasShutdownStarted)
+        return;
       AppBrandIcon.ApplyTo(_window);
       if (!_window.IsVisible)
         _window.Show();
       _window.WindowState = WindowState.Normal;
       SettingsWindowPresentation.BringToForeground(_window);
-    });
+    }
+
+    if (_window.Dispatcher.CheckAccess())
+      BringUp();
+    else
+      _window.Dispatcher.BeginInvoke(BringUp);
   }
 
   public void NavigateTo(string page) => _navigationShell.NavigateTo(page);

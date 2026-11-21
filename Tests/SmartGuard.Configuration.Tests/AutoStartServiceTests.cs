@@ -35,4 +35,22 @@ public class AutoStartServiceTests
 
     AutoStartService.TryParseTaskEnabledFromXml("not xml", out _).Should().BeFalse();
   }
+
+  [Fact]
+  public void RunSchTasks_source_validates_exit_code_and_timeout_instead_of_silently_ignoring_failure()
+  {
+    var root = Path.GetFullPath(AppContext.BaseDirectory);
+    var path = Path.Combine(Path.GetFullPath(Path.Combine(root, "..", "..", "..", "..")),
+      "src", "SmartGuard.Configuration", "AutoStartService.cs");
+    if (!File.Exists(path))
+      path = Path.Combine(Path.GetFullPath(Path.Combine(root, "..", "..", "..", "..", "..")),
+        "src", "SmartGuard.Configuration", "AutoStartService.cs");
+
+    var source = File.ReadAllText(path);
+    var idx = source.IndexOf("private static void RunSchTasks(", StringComparison.Ordinal);
+    idx.Should().BeGreaterThan(-1);
+    var method = source[idx..];
+    method.Should().Contain("ExitCode", "schtasks 非零退出码必须校验并抛出，不得静默假装开机自启同步成功");
+    method.Should().Contain("TimeoutException", "schtasks 超时必须显式抛出，不得静默返回成功");
+  }
 }

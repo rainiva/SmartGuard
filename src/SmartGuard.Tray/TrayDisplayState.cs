@@ -7,27 +7,41 @@ internal sealed class TrayDisplayState(Func<DateTimeOffset>? utcNow = null)
   private StatusPayload? _lastStatus;
   private bool _hasApplied;
   private bool _lastFresh;
+  private bool _lastGuardianUnavailable;
   private string _lastHealthCode = LogHealthCodes.Unknown;
 
   public string StatusLine { get; private set; } = "加载中…";
 
   public string Tooltip { get; private set; } = "智能电源守护";
 
-  public bool Apply(StatusPayload? status)
+  public bool Apply(StatusPayload? status, bool guardianUnavailable = false)
   {
     var now = (utcNow ?? (() => DateTimeOffset.UtcNow))();
     var fresh = status is not null && GuardStatusFreshness.IsFresh(status.timestamp, now);
     var healthCode = LogHealthCodes.TrustedCode(status?.logHealth, now);
     // Engine 停止后字段不再变化，但时间仍会跨越过期边界，必须撤销旧守护声明。
-    if (_hasApplied && _lastFresh == fresh && _lastHealthCode == healthCode && StatusEquals(_lastStatus, status))
+    if (_hasApplied
+        && _lastFresh == fresh
+        && _lastGuardianUnavailable == guardianUnavailable
+        && _lastHealthCode == healthCode
+        && StatusEquals(_lastStatus, status))
       return false;
 
     _hasApplied = true;
     _lastFresh = fresh;
+    _lastGuardianUnavailable = guardianUnavailable;
     _lastHealthCode = healthCode;
     _lastStatus = Clone(status);
-    StatusLine = TrayStatusFormatter.FormatStatusLine(status, now);
-    Tooltip = TrayStatusFormatter.FormatTooltip(status, now);
+    if (guardianUnavailable && !fresh)
+    {
+      StatusLine = "核心守护未响应（右键可重新启动）";
+      Tooltip = "智能电源守护 | 核心守护未响应";
+    }
+    else
+    {
+      StatusLine = TrayStatusFormatter.FormatStatusLine(status, now);
+      Tooltip = TrayStatusFormatter.FormatTooltip(status, now);
+    }
     return true;
   }
 

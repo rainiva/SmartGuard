@@ -18,9 +18,15 @@ internal static class CliStartHandlers
       "guardian" => CliAdminRunner.RunElevatedIfNeeded(fullArgs, () =>
       {
         output.WriteLine("[SmartGuard] Starting Guardian scheduled task...");
-        GuardianTaskRunner.Run();
-        output.WriteLine("Guardian task started.");
-        return 0;
+        var result = GuardianTaskRunner.RunDetailed();
+        if (result.Succeeded)
+        {
+          output.WriteLine("Guardian task started.");
+          return 0;
+        }
+
+        error.WriteLine($"Failed to start Guardian task ({result.Outcome}, exitCode={result.ExitCode}): {result.ErrorDetail}");
+        return result.ExitCode is > 0 ? result.ExitCode.Value : 1;
       }),
       "engine" => CliAdminRunner.RunElevatedIfNeeded(fullArgs, () =>
       {

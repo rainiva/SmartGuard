@@ -23,6 +23,7 @@ internal sealed class TrayRefreshScheduler : IDisposable
   private readonly TrayNotificationPresenter _notificationPresenter;
   private readonly Control _invokeSink;
   private readonly Action<TrayRefreshUiUpdate> _applyUi;
+  private readonly TimeSpan _toastTimeout;
   private readonly object _gate = new();
 
   private bool _refreshInFlight;
@@ -30,6 +31,8 @@ internal sealed class TrayRefreshScheduler : IDisposable
   private bool _contextMenuOpen;
   private bool _disposed;
   private int _refreshScheduleCount;
+  private int _toastInFlight;
+  private long _lastErrorLoggedAtTick = long.MinValue;
   private TrayNotificationDedupeState _dedupeState = TrayNotificationDedupeState.Empty;
 
   internal bool RefreshDeferredForTests
@@ -45,7 +48,8 @@ internal sealed class TrayRefreshScheduler : IDisposable
     TrayDisplaySettingsCache displaySettingsCache,
     TrayNotificationPresenter notificationPresenter,
     Control invokeSink,
-    Action<TrayRefreshUiUpdate> applyUi)
+    Action<TrayRefreshUiUpdate> applyUi,
+    TimeSpan? toastTimeout = null)
   {
     _root = root;
     _statusStore = statusStore;
@@ -53,6 +57,7 @@ internal sealed class TrayRefreshScheduler : IDisposable
     _notificationPresenter = notificationPresenter;
     _invokeSink = invokeSink;
     _applyUi = applyUi;
+    _toastTimeout = toastTimeout ?? TimeSpan.FromSeconds(4);
   }
 
   public bool ContextMenuOpen
@@ -141,11 +146,7 @@ internal sealed class TrayRefreshScheduler : IDisposable
       TrayNotificationDecision? uiDecision = decision;
       if (decision is { UseBalloonFallback: false } structured)
       {
-        var channel = _notificationPresenter.Show(
-          structured.Title,
-          structured.Body,
-          structured.Tag,
-          (_, _) => { });
+        var channel = ShowToastBounded(structured);
         if (channel != TrayNotificationChannel.Toast)
           uiDecision = structured with { UseBalloonFallback = true };
       }
@@ -160,9 +161,10 @@ internal sealed class TrayRefreshScheduler : IDisposable
 
       DispatchToUi(update);
     }
-    catch
+    catch (Exception ex)
     {
-      // Refresh runs on a fire-and-forget worker; keep exceptions isolated from UnobservedTaskException.
+      // Refresh runs on a fire-and-forget worker; keep exceptions isolated while keeping them observable.
+      LogRefreshFailureThrottled(ex);
     }
     finally
     {
@@ -177,6 +179,56 @@ internal sealed class TrayRefreshScheduler : IDisposable
 
       if (runDeferred)
         ScheduleRefresh();
+    }
+  }
+
+  private TrayNotificationChannel ShowToastBounded(TrayNotificationDecision structured)
+  {
+    // 若前一次跨进程 WinRT/COM Toast 调用仍挂起在途，直接降级气球通知，不堆积挂起线程。
+    if (Interlocked.CompareExchange(ref _toastInFlight, 1, 0) != 0)
+      return TrayNotificationChannel.Balloon;
+
+    var toastTask = Task.Run(() =>
+    {
+      try
+      {
+        return _notificationPresenter.Show(
+          structured.Title,
+          structured.Body,
+          structured.Tag,
+          (_, _) => { });
+      }
+      catch
+      {
+        return TrayNotificationChannel.Balloon;
+      }
+      finally
+      {
+        Volatile.Write(ref _toastInFlight, 0);
+      }
+    });
+
+    return toastTask.Wait(_toastTimeout) ? toastTask.Result : TrayNotificationChannel.Balloon;
+  }
+
+  private void LogRefreshFailureThrottled(Exception ex)
+  {
+    var now = Environment.TickCount64;
+    var last = Volatile.Read(ref _lastErrorLoggedAtTick);
+    if (last != long.MinValue && now - last < 300_000)
+      return;
+    if (Interlocked.CompareExchange(ref _lastErrorLoggedAtTick, now, last) != last)
+      return;
+
+    try
+    {
+      SmartGuardLogWriter.TryAppendLine(
+        SmartGuardPaths.StartupLogFile(_root),
+        $"[{DateTimeOffset.UtcNow:O}] [WARN] [TrayRefresh] 托盘状态刷新异常：{ex.GetType().Name}");
+    }
+    catch
+    {
+      // 日志失败不得中断刷新循环。
     }
   }
 

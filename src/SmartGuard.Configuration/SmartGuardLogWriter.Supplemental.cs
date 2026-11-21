@@ -84,7 +84,7 @@ public static partial class SmartGuardLogWriter
     var held = false;
     try
     {
-      mutex = new Mutex(false, MutexName(path));
+      mutex = CrossIntegritySecurity.OpenOrCreateMutex(MutexName(path));
       try { held = mutex.WaitOne(wait); }
       catch (AbandonedMutexException) { held = true; }
       if (!held) return false;

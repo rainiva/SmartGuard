@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Windows.Forms;
 using FluentAssertions;
+using SmartGuard.Configuration;
 using SmartGuard.Contracts;
 using SmartGuard.Tray;
 using SmartGuard.Tray.Toast;
@@ -187,6 +188,160 @@ public class TrayRefreshSchedulerTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    private sealed class PermanentlyHangingToastNotifier : IToastNotifier
+    {
+        public readonly ManualResetEventSlim Entered = new(false);
+        public readonly ManualResetEventSlim Release = new(false);
+
+        public bool TryShow(string title, string body, string tag)
+        {
+            Entered.Set();
+            Release.Wait(TimeSpan.FromSeconds(15));
+            return true;
+        }
+    }
+
+    [Fact]
+    public void Hanging_toast_does_not_permanently_lock_refresh_scheduler()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "SmartGuardTrayHangToast_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "SmartGuard.status.json");
+        var payload = new StatusPayload
+        {
+            timestamp = DateTimeOffset.UtcNow.ToString("O"),
+            currentPlan = "高性能",
+            notificationEvent = new NotificationEvent
+            {
+                id = "evt-hang-1",
+                kind = NotificationKinds.PlanSwitch,
+                title = "电源计划已切换",
+                body = "已切换至 [高性能]",
+            },
+        };
+        File.WriteAllText(path, JsonSerializer.Serialize(payload));
+
+        var notifier = new PermanentlyHangingToastNotifier();
+        try
+        {
+            StaTestHost.Run(() =>
+            {
+                var store = new StatusStore(path);
+                using var sink = new Control();
+                sink.CreateControl();
+                var cache = new TrayDisplaySettingsCache(
+                    new TrayNotificationPreferences(true, true),
+                    () => new TrayNotificationPreferences(true, true));
+                var presenter = new TrayNotificationPresenter(notifier);
+                var uiUpdates = 0;
+                var scheduler = new TrayRefreshScheduler(
+                    dir,
+                    store,
+                    cache,
+                    presenter,
+                    sink,
+                    _ => Interlocked.Increment(ref uiUpdates),
+                    toastTimeout: TimeSpan.FromMilliseconds(200));
+
+                scheduler.ScheduleRefresh();
+                notifier.Entered.Wait(TimeSpan.FromSeconds(3)).Should().BeTrue();
+
+                // 发起第二次刷新：即使第一次的 WinRT Toast 持续挂起，刷新管线也应在有限超时后释放单飞锁并执行第二次刷新
+                scheduler.ScheduleRefresh();
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+                while (DateTime.UtcNow < deadline && scheduler.RefreshScheduleCountForTests < 3)
+                    Thread.Sleep(25);
+
+                scheduler.RefreshScheduleCountForTests.Should().BeGreaterThanOrEqualTo(3,
+                    "挂起的 WinRT Toast 调用不得永久锁死 _refreshInFlight，否则托盘状态与守护自恢复会彻底停摆");
+            });
+        }
+        finally
+        {
+            notifier.Release.Set();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GuardianRecoveryState_stops_blind_retries_on_access_denied_alerts_once_and_resets_on_healthy_status()
+    {
+        var clock = new ManualClock();
+        var state = new TrayGuardianRecoveryState();
+        var attempts = 0;
+        var alerts = 0;
+
+        void Tick(GuardianRecoveryOutcome outcome)
+        {
+            TrayGuardianRecoveryHandler.ObserveUnavailableStatusRead(
+                state,
+                @"C:\SmartGuard",
+                clock,
+                _ => { attempts++; return outcome; },
+                o => { if (TrayGuardianRecoveryHandler.ApplyRecoveryOutcome(state, o)) alerts++; });
+        }
+
+        // 前 2 次不触发恢复，第 3 次触发并收到 AccessDenied
+        Tick(GuardianRecoveryOutcome.AccessDenied);
+        Tick(GuardianRecoveryOutcome.AccessDenied);
+        attempts.Should().Be(0);
+        state.GuardianUnavailable.Should().BeFalse();
+
+        Tick(GuardianRecoveryOutcome.AccessDenied);
+        attempts.Should().Be(1);
+        alerts.Should().Be(1, "首次权限受限应弹出一次提醒通知");
+        state.GuardianUnavailable.Should().BeTrue();
+        state.RecoveryBlockedByPermission.Should().BeTrue();
+
+        // 即使推进多个 2 分钟冷却周期，也不再盲目空跑 schtasks 或重复弹窗
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Tick(GuardianRecoveryOutcome.AccessDenied);
+        Tick(GuardianRecoveryOutcome.AccessDenied);
+        Tick(GuardianRecoveryOutcome.AccessDenied);
+        attempts.Should().Be(1, "遇到 AccessDenied 后应停止每 2 分钟徒劳重试");
+        alerts.Should().Be(1);
+
+        // 状态恢复健康后全部标志复位，未来再次失联可重新探测并提醒
+        TrayGuardianRecoveryHandler.ResetHealthy(state);
+        state.GuardianUnavailable.Should().BeFalse();
+        state.RecoveryBlockedByPermission.Should().BeFalse();
+        state.ManualRestartAlertShown.Should().BeFalse();
+    }
+
+    [Fact]
+    public void TrayDisplayState_shows_guardian_unresponsive_when_unavailable_and_recovers_when_fresh()
+    {
+        var now = new DateTimeOffset(2026, 11, 21, 9, 0, 0, TimeSpan.Zero);
+        var state = new TrayDisplayState(() => now);
+        var stale = new StatusPayload
+        {
+            timestamp = now.AddMinutes(-10).ToString("O"),
+            currentPlan = "平衡",
+            batteryPercent = 80,
+            isOnAC = true,
+            brightness = 50,
+        };
+
+        state.Apply(stale, guardianUnavailable: true).Should().BeTrue();
+        state.StatusLine.Should().Contain("核心守护未响应");
+        state.Tooltip.Should().Contain("核心守护未响应");
+        state.Tooltip.Length.Should().BeLessThanOrEqualTo(TrayStatusFormatter.MaxTooltipLength);
+
+        var fresh = new StatusPayload
+        {
+            timestamp = now.ToString("O"),
+            currentPlan = "平衡",
+            batteryPercent = 80,
+            isOnAC = true,
+            brightness = 50,
+            guardSource = GuardStatusCodes.Sources.Automatic,
+            guardReason = GuardStatusCodes.Reasons.PolicySelected,
+        };
+
+        state.Apply(fresh, guardianUnavailable: false).Should().BeTrue();
+        state.StatusLine.Should().Contain("守护中").And.NotContain("未响应");
     }
 
     [Fact]

@@ -68,15 +68,17 @@ public static class AutoStartService
       if (TryGetTaskEnabled(name, out var isEnabled))
       {
         if (enabled && !isEnabled)
-          RunSchTasks($"/Change /TN \"{name}\" /ENABLE");
+          RunSchTasks(name, $"/Change /TN \"{name}\" /ENABLE");
         else if (!enabled && isEnabled)
-          RunSchTasks($"/Change /TN \"{name}\" /DISABLE");
+          RunSchTasks(name, $"/Change /TN \"{name}\" /DISABLE");
 
         continue;
       }
 
       if (!enabled) continue;
-      ScheduledTaskRegistrar.RegisterIfMissing(name, root);
+      var exitCode = ScheduledTaskRegistrar.RegisterIfMissing(name, root);
+      if (exitCode != 0)
+        throw new InvalidOperationException($"注册计划任务“{name}”失败（退出码 {exitCode}），可能需要管理员权限。");
     }
   }
 
@@ -95,6 +97,7 @@ public static class AutoStartService
       });
       if (process is null) return false;
       var readTask = process.StandardOutput.ReadToEndAsync();
+      _ = readTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
       if (!process.WaitForExit(SchTasksTimeoutMs))
       {
         try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
@@ -110,7 +113,7 @@ public static class AutoStartService
     }
   }
 
-  private static void RunSchTasks(string arguments)
+  private static void RunSchTasks(string taskName, string arguments)
   {
     using var process = Process.Start(new ProcessStartInfo
     {
@@ -119,9 +122,16 @@ public static class AutoStartService
       UseShellExecute = false,
       CreateNoWindow = true,
     });
-    if (process is not null && !process.WaitForExit(SchTasksTimeoutMs))
+    if (process is null)
+      throw new InvalidOperationException($"无法启动 schtasks.exe 以更新计划任务“{taskName}”。");
+
+    if (!process.WaitForExit(SchTasksTimeoutMs))
     {
       try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
+      throw new TimeoutException($"更新计划任务“{taskName}”超时（超过 {SchTasksTimeoutMs / 1000} 秒）。");
     }
+
+    if (process.ExitCode != 0)
+      throw new InvalidOperationException($"更新计划任务“{taskName}”失败（退出码 {process.ExitCode}），可能需要管理员权限。");
   }
 }

@@ -34,6 +34,41 @@ public class SingleInstanceActivationTests
   }
 
   [Fact]
+  public void RunActivationServer_recovers_from_stalled_client_and_serves_next_activation()
+  {
+    var component = "Stalled-" + Guid.NewGuid().ToString("N");
+    using var cts = new CancellationTokenSource();
+    var received = new ManualResetEventSlim(false);
+    var receivedArg = string.Empty;
+
+    var serverTask = Task.Factory.StartNew(
+      () => SingleInstanceActivation.RunActivationServer(component, arg =>
+      {
+        receivedArg = arg;
+        received.Set();
+      }, cts.Token),
+      CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    try
+    {
+      // 客户端连上管道但故意不发送换行符也不关闭，模拟挂起客户端
+      using var stalledClient = new System.IO.Pipes.NamedPipeClientStream(".", SingleInstanceActivation.PipeName(component), System.IO.Pipes.PipeDirection.Out);
+      stalledClient.Connect(5000);
+
+      // 服务器应在有限读取超时（如 2 秒）后放弃挂起连接，并成功响应下一个正常客户端
+      SingleInstanceActivation.TryNotifyExisting(component, "logs", timeoutMs: 4000)
+        .Should().BeTrue("挂起的激活连接不得永久锁死单实例服务端");
+      received.Wait(TimeSpan.FromSeconds(2)).Should().BeTrue();
+      receivedArg.Should().Be("logs");
+    }
+    finally
+    {
+      cts.Cancel();
+      serverTask.Wait(TimeSpan.FromSeconds(3));
+    }
+  }
+
+  [Fact]
   public void TryAcquire_recovers_ownership_when_previous_owner_abandoned_mutex()
   {
     var component = "Abandoned-" + Guid.NewGuid().ToString("N");

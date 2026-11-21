@@ -89,6 +89,7 @@ public static class ScheduledTaskRegistrar
                 <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
                 <Enabled>true</Enabled>
                 <Hidden>false</Hidden>
+                <Priority>5</Priority>
                 <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
                 <RestartOnFailure>
                   <Interval>PT1M</Interval>
@@ -119,14 +120,15 @@ public static class ScheduledTaskRegistrar
     return RegisterTray(root);
   }
 
-  public static void RegisterIfMissing(string taskName, string root)
+  public static int RegisterIfMissing(string taskName, string root)
   {
-    if (TaskExists(taskName)) return;
+    if (TaskExists(taskName)) return 0;
 
     if (string.Equals(taskName, GuardianTaskName, StringComparison.Ordinal))
-      RegisterGuardian(root);
-    else if (string.Equals(taskName, TrayTaskName, StringComparison.Ordinal))
-      RegisterTray(root);
+      return RegisterGuardian(root);
+    if (string.Equals(taskName, TrayTaskName, StringComparison.Ordinal))
+      return RegisterTray(root);
+    return 1;
   }
 
   private static int RegisterTask(string taskName, ScheduledTaskLaunchSpec launch, ScheduledTaskRunLevel runLevel)

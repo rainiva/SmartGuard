@@ -97,7 +97,10 @@ internal sealed class SettingsNavigationShell
 
   internal void NavigateTo(string page)
   {
-    _window.Dispatcher.Invoke(() =>
+    if (_window.Dispatcher.HasShutdownStarted || _window.Dispatcher.HasShutdownFinished)
+      return;
+
+    void Apply()
     {
       var navList = _window.FindName("navList") as ListBox;
       if (navList is null) return;
@@ -115,7 +118,12 @@ internal sealed class SettingsNavigationShell
       };
 
       navList.SelectedIndex = targetIndex;
-    });
+    }
+
+    if (_window.Dispatcher.CheckAccess())
+      Apply();
+    else
+      _window.Dispatcher.BeginInvoke(Apply);
   }
 
   internal void WireWindowState(

@@ -108,6 +108,7 @@ public class ScheduledTaskRegistrarTests
     xml.Should().Contain("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>");
     xml.Should().Contain("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>");
     xml.Should().Contain("<StartWhenAvailable>true</StartWhenAvailable>");
+    xml.Should().Contain("<Priority>5</Priority>");
     xml.Should().Contain("--root");
     xml.Should().Contain("D:\\SmartGuard");
   }

@@ -13,14 +13,14 @@ public sealed class TrayApplicationContext : ApplicationContext
   private readonly NotifyIcon _notifyIcon;
   private readonly ToolStripMenuItem _statusItem;
   private readonly ToolStripMenuItem _pauseItem;
+  private readonly ToolStripMenuItem _restartGuardianItem;
   private readonly System.Windows.Forms.Timer _timer;
   private readonly TrayDisplayState _displayState = new();
   private readonly Control _invokeSink;
   private readonly StatusFileWatcher _statusWatcher;
   private readonly TrayDisplaySettingsCache _displaySettingsCache;
   private readonly TrayRefreshScheduler _refreshScheduler;
-  private int _missedStatusReads;
-  private long? _lastGuardianRecoveryTick;
+  private readonly TrayGuardianRecoveryState _recoveryState = new();
   private bool? _statusPaused;
   private bool _disposed;
 
@@ -47,9 +47,11 @@ public sealed class TrayApplicationContext : ApplicationContext
       OnSwitchHighPerformanceClick,
       (_, _) => OpenLogsPage(),
       OnOpenSettings,
-      (_, _) => ExitTray());
+      (_, _) => ExitTray(),
+      OnRestartGuardianClick);
     _statusItem = menuParts.StatusItem;
     _pauseItem = menuParts.PauseItem;
+    _restartGuardianItem = menuParts.RestartGuardianItem;
     _notifyIcon.ContextMenuStrip = menuParts.Menu;
     _notifyIcon.DoubleClick += OnOpenSettings;
 
@@ -116,17 +118,19 @@ public sealed class TrayApplicationContext : ApplicationContext
   {
     if (update.StatusWasMissing)
     {
-      _missedStatusReads = TrayGuardianRecoveryHandler.RegisterUnavailableStatusRead(
-        _missedStatusReads,
-        ref _lastGuardianRecoveryTick,
-        _root);
+      TrayGuardianRecoveryHandler.ObserveUnavailableStatusRead(
+        _recoveryState,
+        _root,
+        onOutcome: HandleGuardianRecoveryOutcome);
     }
     else
     {
-      _missedStatusReads = TrayGuardianRecoveryHandler.ResetAfterHealthyStatus(ref _lastGuardianRecoveryTick);
+      TrayGuardianRecoveryHandler.ResetHealthy(_recoveryState);
     }
 
-    if (_displayState.Apply(update.Status))
+    var unavailable = _recoveryState.GuardianUnavailable;
+    _restartGuardianItem.Visible = unavailable;
+    if (_displayState.Apply(update.Status, guardianUnavailable: unavailable))
     {
       _notifyIcon.Text = _displayState.Tooltip;
       if (!_refreshScheduler.ContextMenuOpen)
@@ -145,6 +149,59 @@ public sealed class TrayApplicationContext : ApplicationContext
     var icon = string.IsNullOrEmpty(notification.Tag) ? ToolTipIcon.Warning : ToolTipIcon.Info;
     var timeout = string.IsNullOrEmpty(notification.Tag) ? 5000 : 8000;
     _notifyIcon.ShowBalloonTip(timeout, notification.Title, notification.Body, icon);
+  }
+
+  private void HandleGuardianRecoveryOutcome(GuardianRecoveryOutcome outcome)
+  {
+    try
+    {
+      if (_disposed || _invokeSink.IsDisposed || !_invokeSink.IsHandleCreated)
+        return;
+
+      _invokeSink.BeginInvoke(() =>
+      {
+        if (_disposed) return;
+        var shouldAlert = TrayGuardianRecoveryHandler.ApplyRecoveryOutcome(_recoveryState, outcome);
+        _restartGuardianItem.Visible = _recoveryState.GuardianUnavailable;
+        if (_displayState.Apply(null, guardianUnavailable: _recoveryState.GuardianUnavailable) && _recoveryState.GuardianUnavailable)
+        {
+          _notifyIcon.Text = _displayState.Tooltip;
+          if (!_refreshScheduler.ContextMenuOpen)
+            _statusItem.Text = _displayState.StatusLine;
+        }
+        if (shouldAlert)
+        {
+          _notifyIcon.ShowBalloonTip(8000, "智能电源守护核心服务未响应",
+            "自动恢复受限或失败，请右键托盘点击“重启守护服务（管理员）”。", ToolTipIcon.Warning);
+        }
+      });
+    }
+    catch (ObjectDisposedException) { }
+    catch (InvalidOperationException) { }
+  }
+
+  private async void OnRestartGuardianClick(object? sender, EventArgs e)
+  {
+    _restartGuardianItem.Enabled = false;
+    try
+    {
+      await Task.Run(() =>
+      {
+        var cliExe = SmartGuardPaths.CliExe(_root);
+        using var proc = ElevationHelper.StartElevated(cliExe, $"start guardian --root \"{_root}\"");
+      });
+      if (!_disposed) ScheduleRefresh();
+    }
+    catch (Exception ex)
+    {
+      if (!_disposed)
+        MessageBox.Show($"重启守护服务失败：\n{ex.Message}", "智能电源守护", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+    finally
+    {
+      if (!_disposed)
+        _restartGuardianItem.Enabled = true;
+    }
   }
 
   private async void OnPauseClick(object? sender, EventArgs e)

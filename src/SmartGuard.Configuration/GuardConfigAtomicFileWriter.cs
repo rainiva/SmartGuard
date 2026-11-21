@@ -12,7 +12,7 @@ internal static class GuardConfigAtomicFileWriter
 
   internal static void WithWriteLock(string path, Action operation)
   {
-    using var mutex = new Mutex(false, MutexName(path));
+    using var mutex = CrossIntegritySecurity.OpenOrCreateMutex(MutexName(path));
     var held = false;
     try
     {

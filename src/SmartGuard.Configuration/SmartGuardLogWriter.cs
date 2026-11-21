@@ -33,7 +33,7 @@ public static partial class SmartGuardLogWriter
       {
         try
         {
-          mutex = new Mutex(false, MutexName(path));
+          mutex = CrossIntegritySecurity.OpenOrCreateMutex(MutexName(path));
           held = mutex.WaitOne(TimeSpan.FromSeconds(2));
         }
         catch (AbandonedMutexException)
@@ -78,7 +78,7 @@ public static partial class SmartGuardLogWriter
     {
       try
       {
-        mutex = new Mutex(false, MutexName(path));
+        mutex = CrossIntegritySecurity.OpenOrCreateMutex(MutexName(path));
         held = mutex.WaitOne(TimeSpan.FromSeconds(2));
       }
       catch (AbandonedMutexException)
@@ -87,7 +87,7 @@ public static partial class SmartGuardLogWriter
       }
       catch
       {
-        mutex = null;
+        held = false;
       }
 
       return AppendLinesInternal(path, lines);
