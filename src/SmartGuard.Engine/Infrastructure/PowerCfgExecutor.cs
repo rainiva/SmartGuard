@@ -47,7 +47,7 @@ public static class PowerCfgExecutor
     Func<bool>? canMutate = null)
   {
     if (brightness is < 0 or > 100) return;
-    foreach (var source in new[] { PowerSource.Ac, PowerSource.Dc })
+    foreach (var source in BothSources)
     {
       cancellationToken.ThrowIfCancellationRequested();
       if (canMutate?.Invoke() == false) return;
@@ -69,6 +69,8 @@ public static class PowerCfgExecutor
     if (!active.Succeeded)
       return new PowerPlanProbeResult(false, null, MapFailureKind(active.Status), active.Status.FailureKind, active.Status.Win32Error);
     var name = await PowerSchemeService.ReadNameAsync(active.Value, cancellationToken).ConfigureAwait(false);
+    if (!name.Succeeded)
+      observe?.Invoke(name.Status);
     return new PowerPlanProbeResult(true, new PowerSchemeInfo(active.Value, name.Succeeded ? name.Value : null),
       PowerPlanFailureKind.None, string.Empty);
   }

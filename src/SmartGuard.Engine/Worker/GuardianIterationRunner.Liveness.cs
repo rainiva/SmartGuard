@@ -28,6 +28,8 @@ internal sealed partial class GuardianIterationRunner
       };
       if (PowerSchemeService.InFlightSince is long since)
         properties["schemeCallInFlightMs"] = JsonSerializer.SerializeToElement((long)Stopwatch.GetElapsedTime(since).TotalMilliseconds);
+      if (PowerSchemeService.InFlightOperation is { } inFlightOp)
+        properties["schemeCallInFlightOp"] = JsonSerializer.SerializeToElement(inFlightOp);
       writeLog(config, LogLevel.Warn,
         $"守护已停工：已连续 {minutes} 分钟无法读取当前电源计划（{reason}），自动守护暂时无法切换计划。",
         EventNameRegistry.GuardStalled, properties, null);

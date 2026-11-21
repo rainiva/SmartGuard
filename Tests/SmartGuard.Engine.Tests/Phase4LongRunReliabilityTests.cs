@@ -295,4 +295,71 @@ public class Phase4LongRunReliabilityTests : IDisposable
     batchMethod.Should().MatchRegex(@"try\s*\{\s*MaintainSupplementalLogs\(\);\s*\}",
       "MaintainSupplementalLogs 必须在消费批次内异常隔离，否则单次异常将永久毒化 LogPipeline._consumerFailed");
   }
+
+  [Fact]
+  public void GuardianExceptionStormHandler_scales_window_for_long_check_intervals()
+  {
+    var clock = new ManualTimeProvider();
+    var state = new GuardianLoopIterationState
+    {
+      LastKnownGuid = Guid.NewGuid(),
+      LastBrightness = 65,
+      ScriptJustSwitched = true,
+      LastLoggedExternalPlanGuid = Guid.NewGuid(),
+    };
+    var config = GuardConfig.CreateDefault(_tempDir);
+    config.CheckIntervalSec = 60; // 大于 30 秒，旧硬编码 120 秒窗口下第 5 次永远跨窗口清零
+    var messages = new List<string>();
+    var handler = new GuardianExceptionStormHandler(state, (_, _, msg) => messages.Add(msg), clock);
+
+    for (var i = 0; i < 5; i++)
+    {
+      if (i > 0) clock.Advance(TimeSpan.FromSeconds(60));
+      handler.TrackAndLogException(new IOException("disk busy"), config);
+    }
+
+    state.LastKnownGuid.Should().BeNull("大轮询间隔下连续 5 次同类异常仍必须触发状态重置自愈");
+    state.LastBrightness.Should().BeNull();
+    state.ScriptJustSwitched.Should().BeFalse();
+    state.LastLoggedExternalPlanGuid.Should().BeNull();
+    messages.Last().Should().Contain("将重新初始化状态以恢复");
+  }
+
+  [Fact]
+  public void ForegroundEventListener_defines_valid_win32_msg_point_and_all_input_wake_mask()
+  {
+    var source = ReadRepoFile("src/SmartGuard.Engine/Infrastructure/ForegroundEventListener.cs");
+    source.Should().NotContain("public IntPtr Point;", "Win32 MSG 末尾为 POINT(int X, int Y)，不能声明为 IntPtr");
+    source.Should().Contain("PointX").And.Contain("PointY");
+    source.Should().Contain("0x04FF", "MsgWaitForMultipleObjectsEx 应使用 QS_ALLINPUT (0x04FF) 避免遗漏消息");
+  }
+
+  [Fact]
+  public void IdleDetector_guards_micro_backwards_tick_drift_without_underflow_to_49_days()
+  {
+    var source = ReadRepoFile("src/SmartGuard.Configuration/IdleDetector.cs");
+    source.Should().Contain("unchecked", "32 位 Tick 差值必须显式 unchecked 防止开启溢出检查后在 24.8 天崩溃");
+    source.Should().Contain("0xFFFF_0000", "当 dwTime 因休眠/时钟微漂移略大于 TickCount 时必须钳位为 0 而非下溢成 49.7 天");
+
+    // 正常前进
+    IdleDetector.ComputeIdleSeconds(nowTick: 25_000u, lastInputTick: 10_000u).Should().Be(15u);
+    // 跨 49.7 天 uint32 回绕
+    IdleDetector.ComputeIdleSeconds(nowTick: 5_000u, lastInputTick: uint.MaxValue - 9_999u).Should().Be(15u);
+    // 休眠/虚拟化时钟微倒退（dwTime 超前 500ms）必须钳位为 0，绝不下溢成 4,294,967 秒
+    IdleDetector.ComputeIdleSeconds(nowTick: 10_000u, lastInputTick: 10_500u).Should().Be(0u);
+  }
+
+  private static string ReadRepoFile(string relativePath)
+  {
+    var root = Path.GetFullPath(AppContext.BaseDirectory);
+    for (var i = 0; i < 8; i++)
+    {
+      var candidate = Path.Combine(root, relativePath);
+      if (File.Exists(candidate))
+        return File.ReadAllText(candidate, System.Text.Encoding.UTF8);
+      root = Path.GetFullPath(Path.Combine(root, ".."));
+    }
+
+    throw new FileNotFoundException(relativePath);
+  }
 }

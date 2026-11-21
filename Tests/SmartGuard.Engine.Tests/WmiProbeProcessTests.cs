@@ -461,6 +461,26 @@ public class WmiProbeProcessTests
     Assert.Equal(2, calls);
   }
 
+  [Fact]
+  public void Business_cancellation_with_confirmed_cleanup_does_not_cooldown_subsequent_probes()
+  {
+    using var stop = new CancellationTokenSource();
+    var calls = 0;
+    var probe = new WmiProbeProcess((_, _, _, _) =>
+    {
+      if (++calls == 1)
+      {
+        stop.Cancel();
+        return Task.FromResult(Reply("SGWMI1|brightness|42"));
+      }
+      return Task.FromResult(Reply("SGWMI1|brightness|77"));
+    });
+
+    Assert.Equal(-1, probe.ReadBrightness(stop.Token));
+    Assert.Equal(77, probe.ReadBrightness());
+    Assert.Equal(2, calls);
+  }
+
   private sealed class Clock : TimeProvider
   {
     private long _ticks;

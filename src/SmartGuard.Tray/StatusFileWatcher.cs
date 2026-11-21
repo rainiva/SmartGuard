@@ -20,11 +20,13 @@ internal sealed class StatusFileWatcher : IDisposable
     _watcher = new FileSystemWatcher(directory, fileName)
     {
       NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
-      EnableRaisingEvents = true,
+      EnableRaisingEvents = false,
     };
     _watcher.Changed += OnChanged;
     _watcher.Created += OnChanged;
     _watcher.Renamed += OnChanged;
+    _watcher.Error += (_, _) => OnChanged(_watcher, new FileSystemEventArgs(WatcherChangeTypes.Changed, directory, fileName));
+    _watcher.EnableRaisingEvents = true;
   }
 
   private void OnChanged(object sender, FileSystemEventArgs e)

@@ -68,11 +68,21 @@ public sealed class SettingsThemeCoordinator
     _systemThemeWatcher = new SystemThemeWatcher();
     _systemThemeWatcher.SystemThemeChanged += (_, _) =>
     {
-      window.Dispatcher.Invoke(() =>
+      if (window.Dispatcher.HasShutdownStarted || window.Dispatcher.HasShutdownFinished)
+        return;
+
+      try
       {
-        if (_state.FollowSystem)
-          RefreshThemeFromSource(window);
-      });
+        window.Dispatcher.BeginInvoke(() =>
+        {
+          if (!window.Dispatcher.HasShutdownStarted && _state.FollowSystem)
+            RefreshThemeFromSource(window);
+        });
+      }
+      catch (TaskCanceledException)
+      {
+        // 窗口关闭时忽略晚到的系统主题变更通知。
+      }
     };
   }
 

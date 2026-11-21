@@ -91,7 +91,16 @@ public sealed class LogSourceCatalog
       {
         sources.AddRange(Directory
           .EnumerateFiles(directory, fileName + ".*.bak", SearchOption.TopDirectoryOnly)
-          .OrderByDescending(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase));
+          .Select(path => (
+            Path: path,
+            Parsed: LogArchivePlanner.TryParseArchiveIdentity(path, out var date, out var sequence),
+            Date: date,
+            Sequence: sequence))
+          .OrderByDescending(item => item.Parsed)
+          .ThenByDescending(item => item.Date)
+          .ThenByDescending(item => item.Sequence)
+          .ThenByDescending(item => Path.GetFileName(item.Path), StringComparer.OrdinalIgnoreCase)
+          .Select(item => item.Path));
       }
     }
     catch

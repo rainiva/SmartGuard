@@ -23,8 +23,9 @@ internal sealed class GuardianExceptionStormHandler
 
   internal void TrackAndLogException(Exception ex, GuardConfig config)
   {
-    const int windowSeconds = 120;
     const int threshold = 5;
+    var interval = Math.Clamp(config.CheckIntervalSec, 5, GuardConfigValidator.MaxCheckIntervalSec);
+    var windowSeconds = Math.Max(120, interval * threshold + 60);
     var key = ex.GetType().Name;
     var now = _time.GetTimestamp();
     if (_exceptionWindowStart is null || _time.GetElapsedTime(_exceptionWindowStart.Value, now) > TimeSpan.FromSeconds(windowSeconds))
@@ -44,6 +45,8 @@ internal sealed class GuardianExceptionStormHandler
       _iterationState.LastKnownGuid = null;
       _iterationState.LastBrightness = null;
       _iterationState.ScriptJustSwitched = false;
+      _iterationState.LastLoggedExternalPlanGuid = null;
+      _iterationState.LastForegroundAdmitted = null;
       _exceptionWindowStart = null;
       _exceptionCounts.Clear();
     }

@@ -368,7 +368,7 @@ internal sealed class SettingsLogRefreshPipeline
     if (_window.Dispatcher.HasShutdownStarted)
     {
       try { refreshCancellation.Dispose(); } catch (ObjectDisposedException) { }
-      FinishRefreshFlight(generation);
+      _refreshInFlight = false;
       return;
     }
 
@@ -389,7 +389,7 @@ internal sealed class SettingsLogRefreshPipeline
     catch (TaskCanceledException)
     {
       try { refreshCancellation.Dispose(); } catch (ObjectDisposedException) { }
-      FinishRefreshFlight(generation);
+      _refreshInFlight = false;
     }
   }
 
@@ -446,7 +446,7 @@ internal sealed class SettingsLogRefreshPipeline
     if (_window.Dispatcher.HasShutdownStarted)
     {
       try { refreshCancellation.Dispose(); } catch (ObjectDisposedException) { }
-      FinishRefreshFlight(generation);
+      _refreshInFlight = false;
       return;
     }
 
@@ -471,7 +471,7 @@ internal sealed class SettingsLogRefreshPipeline
     catch (TaskCanceledException)
     {
       try { refreshCancellation.Dispose(); } catch (ObjectDisposedException) { }
-      FinishRefreshFlight(generation);
+      _refreshInFlight = false;
     }
   }
 

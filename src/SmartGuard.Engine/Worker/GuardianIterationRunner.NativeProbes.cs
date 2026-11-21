@@ -13,6 +13,7 @@ internal sealed partial class GuardianIterationRunner
   private PowerPlanFailureKind? _lastPlanProbeFailure;
   private long _lastPlanProbeWarningAt, _suppressedPlanProbeWarnings;
   private long? _lastPlanCatalogFailureAt;
+  private IReadOnlyDictionary<Guid, string>? _lastPartialPlanCatalog;
   private static readonly TimeSpan PlanCatalogRetryCooldown = TimeSpan.FromSeconds(60);
 
   private void LogPlanProbeFailure(GuardConfig config, PowerPlanProbeResult probe)
@@ -126,7 +127,7 @@ internal sealed partial class GuardianIterationRunner
     var now = time.GetTimestamp();
     if (_lastPlanCatalogFailureAt is long failedAt
         && time.GetElapsedTime(failedAt, now) < PlanCatalogRetryCooldown)
-      return new Dictionary<Guid, string>();
+      return _lastPartialPlanCatalog ?? new Dictionary<Guid, string>();
 
     PowerSchemeStatus? firstFailure = null;
     var catalog = await PowerPlanCatalogProvider.TryLoadOnceAsync(token, status =>
@@ -139,12 +140,15 @@ internal sealed partial class GuardianIterationRunner
     if (firstFailure is null)
     {
       _lastPlanCatalogFailureAt = null;
+      _lastPartialPlanCatalog = null;
       state.PlanCatalog = catalog;
     }
     else
     {
       _lastPlanCatalogFailureAt = time.GetTimestamp();
+      if (catalog.Count > 0)
+        _lastPartialPlanCatalog = catalog;
     }
-    return catalog;
+    return catalog.Count > 0 ? catalog : (_lastPartialPlanCatalog ?? catalog);
   }
 }

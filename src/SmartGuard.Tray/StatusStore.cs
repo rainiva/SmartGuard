@@ -35,7 +35,7 @@ public sealed class StatusStore(string statusPath)
 
     lock (_gate)
     {
-      if (_cached is not null && _cachedSettled && _cachedStamp == stamp)
+      if (_cached is not null && _cachedSettled && _cachedStamp == stamp && stamp.Value.IsSettled(DateTime.UtcNow))
       {
         SyncOperationId(_cached);
         return _cached;

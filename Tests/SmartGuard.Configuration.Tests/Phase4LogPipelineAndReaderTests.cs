@@ -175,6 +175,60 @@ public class Phase4LogPipelineAndReaderTests : IDisposable
       "附加日志清理过程中的 FileInfo.Length/目录异常必须隔离，不得反转已成功的 AppendOnce 返回值");
   }
 
+  [Fact]
+  public void LogSourceCatalog_sorts_main_archives_by_numeric_sequence_not_string()
+  {
+    var logPath = Path.Combine(_tempDir, "SmartGuard.log");
+    File.WriteAllText(logPath, "active\n");
+    File.WriteAllText(logPath + ".20261121.bak", "seq0\n");
+    File.WriteAllText(logPath + ".20261121.001.bak", "seq1\n");
+    File.WriteAllText(logPath + ".20261121.999.bak", "seq999\n");
+    File.WriteAllText(logPath + ".20261121.1000.bak", "seq1000\n");
+
+    var ordered = LogSourceCatalog.EnumerateMainHistoryPathsNewestFirst(logPath)
+      .Select(Path.GetFileName)
+      .ToArray();
+
+    ordered.Should().Equal(
+      "SmartGuard.log",
+      "SmartGuard.log.20261121.1000.bak",
+      "SmartGuard.log.20261121.999.bak",
+      "SmartGuard.log.20261121.001.bak",
+      "SmartGuard.log.20261121.bak");
+  }
+
+  [Fact]
+  public void LogJsonlFormatter_TryParseLine_returns_false_for_float_or_overflow_integers_without_throwing()
+  {
+    var floatSchema = """{"schemaVersion":1.5,"eventId":"e1","timestamp":"2026-11-21T00:00:00Z","severity":"Info","component":"Engine","channel":"Lifecycle","message":"hi"}""";
+    var overflowPid = """{"schemaVersion":1,"eventId":"e2","timestamp":"2026-11-21T00:00:00Z","severity":"Info","component":"Engine","channel":"Lifecycle","message":"hi","processId":999999999999999}""";
+
+    Action parse1 = () => LogJsonlFormatter.TryParseLine(floatSchema, out _).Should().BeFalse();
+    Action parse2 = () =>
+    {
+      if (LogJsonlFormatter.TryParseLine(overflowPid, out var parsed))
+        parsed!.ProcessId.Should().BeNull();
+    };
+
+    parse1.Should().NotThrow("损坏 JSON 的浮点 schemaVersion 不得抛出 FormatException");
+    parse2.Should().NotThrow("损坏 JSON 的溢出 processId 不得抛出 OverflowException");
+  }
+
+  [Fact]
+  public void StatusReporter_reads_shared_startup_log_and_bounds_schtasks_wait()
+  {
+    var startupLog = SmartGuardPaths.StartupLogFile(_tempDir);
+    File.WriteAllText(startupLog, "line1\nline2\n");
+    using (var writerLock = new FileStream(startupLog, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+    {
+      var tail = StatusReporter.ReadStartupLogTail(_tempDir, 2);
+      tail.Should().Contain("line2");
+    }
+
+    var source = ReadRepoFile("src/SmartGuard.Configuration/StatusReporter.cs");
+    source.Should().NotContain("process.WaitForExit();", "StatusReporter 调用 schtasks.exe 必须有界超时，避免永久阻塞");
+  }
+
   private static string ReadRepoFile(string relativePath)
   {
     var root = Path.GetFullPath(AppContext.BaseDirectory);

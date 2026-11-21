@@ -202,7 +202,8 @@ public sealed partial class GuardianLoop
     }
 
     Interlocked.Exchange(ref _powerWakePending, 1);
-    _wakeSignal.Release();
+    try { _wakeSignal.Release(); }
+    catch { /* 防御性收口，避免电源事件回调异常导致 PowerEventWakeListener 永久关闭监听。 */ }
   }
 
   private void WaitForWake(TimeSpan delay, CancellationToken cancellationToken)

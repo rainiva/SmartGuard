@@ -39,7 +39,11 @@ public sealed class GuardConfigRepository
       var stamp = FileReadStamp.TryCapture(_configPath);
       ReadCacheEntry? cached;
       lock (_cacheGate) cached = _cacheEntry;
-      if (stamp is not null && cached is { Settled: true } && cached.Stamp == stamp && cached.Detailed.IsValid)
+      if (stamp is not null
+          && cached is { Settled: true }
+          && cached.Stamp == stamp
+          && stamp.Value.IsSettled(DateTime.UtcNow)
+          && cached.Detailed.IsValid)
         return cached.Detailed;
 
       // Open explicitly: File.Exists hides access failures as "missing".

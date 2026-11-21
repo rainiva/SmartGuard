@@ -282,6 +282,13 @@ internal sealed class WmiProbeProcess
   private void Fail(string operation, string kind, long elapsed, bool terminated, int? exitCode,
     string? cleanupEvidence = null, UnconfirmedChild? pendingCleanup = null)
   {
+    // 业务侧正常取消且已确认子进程干净退出时，仅发布观测事件，不写入 30 秒故障冷却以免封锁后续正常读取。
+    if (kind == "cancelled" && terminated)
+    {
+      Publish(Observation(operation, kind, elapsed, true, exitCode, false, 0, cleanupEvidence));
+      return;
+    }
+
     WmiProbeObservation? failure = null;
     lock (_sync)
     {

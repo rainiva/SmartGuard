@@ -9,6 +9,7 @@ internal sealed class TrayDisplaySettingsCache : IDisposable
   private readonly Func<TrayNotificationPreferences> _preferencesLoader;
   private readonly FileSystemWatcher? _configWatcher;
   private long _loadedAtTick = long.MinValue;
+  private long _generation;
   private TrayNotificationPreferences _preferences;
 
   public TrayDisplaySettingsCache(GuardConfigRepository repository, string root)
@@ -45,7 +46,11 @@ internal sealed class TrayDisplaySettingsCache : IDisposable
     CacheDuration = TimeSpan.FromSeconds(5);
   }
 
-  internal void Invalidate() => Volatile.Write(ref _loadedAtTick, long.MinValue);
+  internal void Invalidate()
+  {
+    Interlocked.Increment(ref _generation);
+    Volatile.Write(ref _loadedAtTick, long.MinValue);
+  }
 
   public void Dispose()
   {
@@ -68,8 +73,12 @@ internal sealed class TrayDisplaySettingsCache : IDisposable
     if (loadedAt != long.MinValue && nowTick - loadedAt < (long)CacheDuration.TotalMilliseconds)
       return _preferences;
 
-    _preferences = _preferencesLoader();
-    Volatile.Write(ref _loadedAtTick, Environment.TickCount64);
-    return _preferences;
+    var generationBefore = Volatile.Read(ref _generation);
+    var loaded = _preferencesLoader();
+    _preferences = loaded;
+    // 若读盘期间外部触发了 Invalidate()，不得用旧读盘结果的时间戳覆盖失效状态。
+    if (Volatile.Read(ref _generation) == generationBefore)
+      Volatile.Write(ref _loadedAtTick, Environment.TickCount64);
+    return loaded;
   }
 }

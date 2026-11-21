@@ -5,6 +5,8 @@ namespace SmartGuard.Configuration;
 
 public static class StatusReporter
 {
+  private const int SchTasksTimeoutMs = 15_000;
+
   public const int DefaultStartupLogTailLineCount = 8;
 
   public static string ReadStartupLogTail(string root, int lineCount = DefaultStartupLogTailLineCount)
@@ -13,11 +15,23 @@ public static class StatusReporter
     if (!File.Exists(logPath))
       return string.Empty;
 
-    var lines = File.ReadAllLines(logPath);
-    if (lines.Length <= lineCount)
-      return string.Join(Environment.NewLine, lines);
+    try
+    {
+      var lines = new List<string>();
+      using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+      using var reader = new StreamReader(stream, Encoding.UTF8);
+      while (reader.ReadLine() is { } line)
+        lines.Add(line);
 
-    return string.Join(Environment.NewLine, lines[^lineCount..]);
+      if (lines.Count <= lineCount)
+        return string.Join(Environment.NewLine, lines);
+
+      return string.Join(Environment.NewLine, lines.GetRange(lines.Count - lineCount, lineCount));
+    }
+    catch
+    {
+      return string.Empty;
+    }
   }
 
   public static string FormatStatus(string root, int startupLogTailLines = DefaultStartupLogTailLineCount)
@@ -57,8 +71,15 @@ public static class StatusReporter
       if (process is null)
         return;
 
-      var output = process.StandardOutput.ReadToEnd();
-      process.WaitForExit();
+      var readTask = process.StandardOutput.ReadToEndAsync();
+      _ = readTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+      if (!process.WaitForExit(SchTasksTimeoutMs))
+      {
+        try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
+        return;
+      }
+
+      var output = readTask.Wait(1000) ? readTask.Result : string.Empty;
       foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
       {
         if (line.Contains("TaskName", StringComparison.OrdinalIgnoreCase)
