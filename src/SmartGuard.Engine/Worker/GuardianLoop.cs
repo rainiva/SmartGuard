@@ -173,8 +173,11 @@ public sealed partial class GuardianLoop
       EnqueueLog(LogLevel.Info, EngineLogEvents.Create(LogLevel.Info,
         EventNameRegistry.AppStopping, "SmartGuard Engine 正在停止"));
       if (!await _logPipeline.StopAsync())
+      {
         CrashRingBuffer.Instance.Add(LogJsonlFormatter.FormatLine(EngineLogEvents.Create(
           LogLevel.Error, EventNameRegistry.IterationError, "日志关闭未确认完成，可能有记录未写入")));
+        CrashRingBuffer.Instance.FlushToSync(CrashRingBuffer.CrashRingLogFile);
+      }
       TryPublishLogHealth();
     }
   }

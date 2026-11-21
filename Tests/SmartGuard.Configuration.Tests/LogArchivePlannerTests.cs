@@ -135,4 +135,53 @@ public class LogArchivePlannerTests
     LogArchivePlanner.SelectArchivesOverBudget(archives, 100, maxDirectoryBytes: 1_000)
       .Should().BeEmpty();
   }
+
+  [Fact]
+  public void Sequence_above_999_is_parsed_allocated_and_ordered_numerically()
+  {
+    var dir = Path.Combine(Path.GetTempPath(), "SmartGuardArchive1000_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    var logPath = Path.Combine(dir, "SmartGuard.log");
+    var today = new DateOnly(2026, 11, 21);
+    var a999 = $"{logPath}.20261121.999.bak";
+    var a1000 = $"{logPath}.20261121.1000.bak";
+    try
+    {
+      File.WriteAllText(a999, "999");
+      File.WriteAllText(a1000, "1000");
+
+      LogArchivePlanner.TryParseArchiveIdentity(a1000, out var parsedDate, out var parsedSeq).Should().BeTrue();
+      parsedDate.Should().Be(today);
+      parsedSeq.Should().Be(1000);
+
+      var allocated = LogArchivePlanner.AllocateArchivePath(logPath, today);
+      allocated.Should().Be($"{logPath}.20261121.1001.bak",
+        "allocating past 999 must advance to 1001 instead of colliding with 1000");
+
+      var doomed = LogArchivePlanner.SelectArchivesBeyondCount(
+        [(a1000, today), (a999, today), (allocated, today)],
+        maxArchiveFiles: 2);
+      doomed.Should().Equal([a999],
+        "numeric sequence order must prune 999 as oldest rather than 1000 via lexicographical order");
+    }
+    finally
+    {
+      Directory.Delete(dir, true);
+    }
+  }
+
+  [Fact]
+  public void FromGuardConfig_clamps_non_positive_log_max_bytes_and_negative_limits()
+  {
+    var config = GuardConfig.CreateDefault(@"C:\SmartGuard");
+    config.LogMaxBytes = 0;
+    config.LogMaxArchiveFiles = -5;
+    config.LogDirectoryMaxBytes = -100;
+
+    var policy = LogRetentionPolicy.FromGuardConfig(config);
+    policy.MaxBytes.Should().BeGreaterThanOrEqualTo(64 * 1024,
+      "non-positive LogMaxBytes must fall back to a safe floor so every batch does not rotate");
+    policy.MaxArchiveFiles.Should().Be(0);
+    policy.MaxDirectoryBytes.Should().Be(0);
+  }
 }

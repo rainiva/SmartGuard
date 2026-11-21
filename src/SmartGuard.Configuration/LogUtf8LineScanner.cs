@@ -193,7 +193,7 @@ public static class LogUtf8LineScanner
   }
 
   private static FileStream OpenReadStream(string path)
-    => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+    => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
   private static long AlignUtf8Boundary(FileStream stream, long offset)
   {

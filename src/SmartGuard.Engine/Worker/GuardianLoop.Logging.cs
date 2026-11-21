@@ -153,6 +153,8 @@ public sealed partial class GuardianLoop
 
   private void MaintainSupplementalLogs()
   {
+    // Skip supplemental directory/mutex maintenance during shutdown drain so 3s ShutdownTimeoutMs is preserved.
+    if (_logPipeline.State != LogPipelineState.Running) return;
     var now = _observationTime.GetTimestamp();
     if (_lastSupplementalMaintenance is long previous
         && _observationTime.GetElapsedTime(previous, now) < TimeSpan.FromMinutes(5)) return;

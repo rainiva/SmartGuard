@@ -121,5 +121,61 @@ public sealed class SupplementalLogRetentionTests : IDisposable
     finally { release.Set(); await owner; }
   }
 
+  [Fact]
+  public void Same_day_fifth_rotation_keeps_latest_archive_and_recovers_when_four_archives_already_exist()
+  {
+    var path = Path.Combine(_root, "startup.log");
+    var day = new DateTime(2026, 11, 21, 9, 0, 0);
+    var bigLine = new string('x', 100 * 1024);
+
+    // Trigger 5 same-day rotations by filling the active file near the 1MiB cap each time.
+    for (var round = 1; round <= 5; round++)
+    {
+      var marker = $"round-{round}-payload";
+      File.WriteAllText(path, marker + "\n" + new string('a', 1024 * 1024 - 2048) + "\n", new UTF8Encoding(false));
+      File.SetLastWriteTime(path, day);
+      SmartGuardLogWriter.TryAppendSupplementalLines(path, [bigLine], now: day).Should().BeTrue();
+    }
+
+    var archives = Directory.GetFiles(_root, "startup.log.20261121.*.bak");
+    archives.Should().HaveCount(3);
+    var contents = archives.Select(File.ReadAllText).ToArray();
+    contents.Should().Contain(c => c.Contains("round-5-payload"),
+      "the 5th same-day rotation must keep the newest archive instead of assigning .001 and immediately deleting it");
+    contents.Should().Contain(c => c.Contains("round-4-payload"));
+    contents.Should().Contain(c => c.Contains("round-3-payload"));
+
+    // Simulate 4 pre-existing archives from the same day (.001-.004): rotation/maintenance must prune and succeed, never deadlock.
+    foreach (var f in archives) File.Delete(f);
+    for (var i = 1; i <= 4; i++)
+      File.WriteAllText($"{path}.20261121.{i:D3}.bak", $"legacy-{i}");
+    File.WriteAllText(path, "after-four\n" + new string('b', 1024 * 1024 - 2048) + "\n", new UTF8Encoding(false));
+    File.SetLastWriteTime(path, day);
+
+    SmartGuardLogWriter.TryAppendSupplementalLines(path, [bigLine], now: day)
+      .Should().BeTrue("four existing archives must not deadlock subsequent supplemental rotations");
+    Directory.GetFiles(_root, "startup.log.20261121.*.bak").Should().HaveCount(3);
+  }
+
+  [Fact]
+  public void MaintainSupplementalLog_recovers_oversized_file_containing_invalid_utf8_bytes()
+  {
+    var path = Path.Combine(_root, "crash.log");
+    var bytes = new byte[1024 * 1024 + 4096];
+    Array.Fill(bytes, (byte)'a');
+    // Inject a complete line containing invalid UTF-8 bytes followed by a valid trailing line.
+    var payload = new byte[] { (byte)'\n', (byte)'b', (byte)'a', (byte)'d', 0xFF, 0xFE, (byte)'\n' };
+    var tail = Encoding.UTF8.GetBytes("valid-tail-line\n");
+    Array.Copy(payload, 0, bytes, bytes.Length - payload.Length - tail.Length - 20, payload.Length);
+    Array.Copy(tail, 0, bytes, bytes.Length - tail.Length, tail.Length);
+    bytes[bytes.Length - payload.Length - tail.Length - 21] = (byte)'\n';
+    File.WriteAllBytes(path, bytes);
+
+    var result = SmartGuardLogWriter.MaintainSupplementalLog(path, new DateTime(2026, 11, 21));
+    result.Succeeded.Should().BeTrue("corrupt UTF-8 bytes in an oversized supplemental log must not permanently wedge truncation");
+    new FileInfo(path).Length.Should().BeLessThanOrEqualTo(1024 * 1024);
+    File.ReadAllText(path).Should().Contain("valid-tail-line");
+  }
+
   public void Dispose() { try { Directory.Delete(_root, true); } catch { } }
 }

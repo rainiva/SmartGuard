@@ -165,11 +165,11 @@ public static partial class SmartGuardLogWriter
     var today = DateOnly.FromDateTime(now);
     foreach (var path in Directory.EnumerateFiles(dir, prefix + "*.bak"))
     {
-      if (!LogArchivePlanner.TryParseArchiveDate(path, out var archiveDate))
+      if (!IsSupplementalArchive(logPath, path, out var archiveDate))
         continue;
       if (!LogArchivePlanner.IsArchiveExpired(archiveDate, today, retainDays))
         continue;
-      File.Delete(path);
+      TryDeleteArchive(path);
     }
   }
 
@@ -183,17 +183,18 @@ public static partial class SmartGuardLogWriter
     var archives = new List<(string Path, DateOnly Date, long SizeBytes)>();
     foreach (var path in Directory.EnumerateFiles(dir, prefix + "*.bak"))
     {
-      if (!LogArchivePlanner.TryParseArchiveDate(path, out var archiveDate))
+      if (!IsSupplementalArchive(logPath, path, out var archiveDate))
         continue;
-      archives.Add((path, archiveDate, new FileInfo(path).Length));
+      try { archives.Add((path, archiveDate, new FileInfo(path).Length)); }
+      catch { /* Skip transient file stat errors so active log append continues. */ }
     }
 
     foreach (var doomed in LogArchivePlanner.SelectArchivesBeyondCount(
                archives.Select(a => (a.Path, a.Date)).ToList(),
                maxArchiveFiles))
     {
-      File.Delete(doomed);
-      archives.RemoveAll(a => a.Path == doomed);
+      if (TryDeleteArchive(doomed))
+        archives.RemoveAll(a => a.Path == doomed);
     }
 
     var currentBytes = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
@@ -201,7 +202,21 @@ public static partial class SmartGuardLogWriter
                archives,
                currentBytes,
                maxDirectoryBytes))
-      File.Delete(doomed);
+      TryDeleteArchive(doomed);
+  }
+
+  private static bool TryDeleteArchive(string path)
+  {
+    try
+    {
+      File.Delete(path);
+      return true;
+    }
+    catch
+    {
+      // A locked or read-only old archive must not abort appending to the active primary log.
+      return false;
+    }
   }
 
   internal static string MutexNameForTests(string path) => MutexName(path);

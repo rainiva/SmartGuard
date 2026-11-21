@@ -30,6 +30,8 @@ public sealed class LogPipeline
   private int _consumerFailed;
   private int _stopFailed;
   private readonly TimeProvider _time;
+  private static readonly TimeSpan StallThreshold = TimeSpan.FromSeconds(60);
+  private long? _pendingSince;
   private bool _congested;
   private long _rejectionSerial, _sampledRejections;
   private System.Timers.Timer? _healthTimer;
@@ -89,11 +91,16 @@ public sealed class LogPipeline
           _congested = false;
         _sampledRejections = _rejectionSerial;
       }
+      var stalled = _pendingSince is long since
+        && (_processedNormal < _acceptedNormal || _processedHigh < _acceptedHigh)
+        && _time.GetElapsedTime(since) >= StallThreshold;
       var code = Volatile.Read(ref _consumerFailed) != 0 || Volatile.Read(ref _stopFailed) != 0 || sample.LastLost
         ? LogHealthCodes.Failed
-        : State != LogPipelineState.Running || sample.Primary + sample.Fallback == 0
-          ? LogHealthCodes.Unknown
-          : _congested || sample.LastFallback ? LogHealthCodes.Degraded : LogHealthCodes.Healthy;
+        : stalled
+          ? LogHealthCodes.Degraded
+          : State != LogPipelineState.Running || sample.Primary + sample.Fallback == 0
+            ? LogHealthCodes.Unknown
+            : _congested || sample.LastFallback ? LogHealthCodes.Degraded : LogHealthCodes.Healthy;
       return new(code, _time.GetUtcNow(), sample.Primary, sample.Fallback, sample.Lost,
         Interlocked.Read(ref _droppedNormal), Interlocked.Read(ref _droppedHigh),
         Interlocked.Read(ref _droppedByBackpressure));
@@ -125,6 +132,7 @@ public sealed class LogPipeline
       {
         if (priority == LogPriority.High) _acceptedHigh++;
         else _acceptedNormal++;
+        _pendingSince ??= _time.GetTimestamp();
         Interlocked.Increment(ref _enqueued);
         if (++_pendingSinceFlush >= _options.MaxBatchSize) SignalConsumer();
         return true;
@@ -326,6 +334,9 @@ public sealed class LogPipeline
         result.FallbackWritten > 0, result.Lost > 0));
       _processedNormal += normals;
       _processedHigh += highs;
+      _pendingSince = _processedNormal < _acceptedNormal || _processedHigh < _acceptedHigh
+        ? _time.GetTimestamp()
+        : null;
     }
     return result.FullyPersisted;
   }

@@ -37,9 +37,13 @@ public sealed class LogSourceCatalog
       if (!string.IsNullOrEmpty(directory) && Directory.Exists(directory))
         paths.AddRange(Directory.EnumerateFiles(directory, Path.GetFileName(path) + ".*.bak")
           .Take(SupplementalLogPolicy.MaintenanceCandidateLimit)
-          .Where(candidate => SmartGuardLogWriter.IsSupplementalArchive(path, candidate, out _))
-          .OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-          .Take(SupplementalLogPolicy.Retention.MaxArchiveFiles));
+          .Select(candidate => (Path: candidate, Valid: SmartGuardLogWriter.IsSupplementalArchive(path, candidate, out var date, out var seq), Date: date, Seq: seq))
+          .Where(item => item.Valid)
+          .OrderByDescending(item => item.Date)
+          .ThenByDescending(item => item.Seq)
+          .ThenByDescending(item => Path.GetFileName(item.Path), StringComparer.OrdinalIgnoreCase)
+          .Take(SupplementalLogPolicy.Retention.MaxArchiveFiles)
+          .Select(item => item.Path));
     }
     catch { /* Active source remains readable when archives cannot be listed. */ }
     return paths;
