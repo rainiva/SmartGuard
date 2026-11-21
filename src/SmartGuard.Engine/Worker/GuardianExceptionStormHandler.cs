@@ -8,14 +8,17 @@ internal sealed class GuardianExceptionStormHandler
   private readonly Dictionary<string, int> _exceptionCounts = new();
   private readonly GuardianLoopIterationState _iterationState;
   private readonly Action<GuardConfig, LogLevel, string> _writeLog;
-  private DateTime _exceptionWindowStart = DateTime.MinValue;
+  private readonly TimeProvider _time;
+  private long? _exceptionWindowStart;
 
   internal GuardianExceptionStormHandler(
     GuardianLoopIterationState iterationState,
-    Action<GuardConfig, LogLevel, string> writeLog)
+    Action<GuardConfig, LogLevel, string> writeLog,
+    TimeProvider? timeProvider = null)
   {
     _iterationState = iterationState;
     _writeLog = writeLog;
+    _time = timeProvider ?? TimeProvider.System;
   }
 
   internal void TrackAndLogException(Exception ex, GuardConfig config)
@@ -23,8 +26,8 @@ internal sealed class GuardianExceptionStormHandler
     const int windowSeconds = 120;
     const int threshold = 5;
     var key = ex.GetType().Name;
-    var now = DateTime.UtcNow;
-    if (now - _exceptionWindowStart > TimeSpan.FromSeconds(windowSeconds))
+    var now = _time.GetTimestamp();
+    if (_exceptionWindowStart is null || _time.GetElapsedTime(_exceptionWindowStart.Value, now) > TimeSpan.FromSeconds(windowSeconds))
     {
       _exceptionWindowStart = now;
       _exceptionCounts.Clear();
@@ -41,7 +44,7 @@ internal sealed class GuardianExceptionStormHandler
       _iterationState.LastKnownGuid = null;
       _iterationState.LastBrightness = null;
       _iterationState.ScriptJustSwitched = false;
-      _exceptionWindowStart = DateTime.MinValue;
+      _exceptionWindowStart = null;
       _exceptionCounts.Clear();
     }
   }

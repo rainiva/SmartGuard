@@ -17,10 +17,12 @@ public sealed class TrayApplicationContext : ApplicationContext
   private readonly TrayDisplayState _displayState = new();
   private readonly Control _invokeSink;
   private readonly StatusFileWatcher _statusWatcher;
+  private readonly TrayDisplaySettingsCache _displaySettingsCache;
   private readonly TrayRefreshScheduler _refreshScheduler;
   private int _missedStatusReads;
   private long? _lastGuardianRecoveryTick;
   private bool? _statusPaused;
+  private bool _disposed;
 
   public TrayApplicationContext(string root)
   {
@@ -31,7 +33,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     _configRepository = new GuardConfigRepository(configPath);
     _configMutations = new ConfigMutationService(_configRepository);
     var notificationPresenter = new TrayNotificationPresenter(new WinRtToastNotifier());
-    var displaySettingsCache = new TrayDisplaySettingsCache(_configRepository, _root);
+    _displaySettingsCache = new TrayDisplaySettingsCache(_configRepository, _root);
 
     _notifyIcon = new NotifyIcon
     {
@@ -56,7 +58,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     _refreshScheduler = new TrayRefreshScheduler(
       root,
       statusStore,
-      displaySettingsCache,
+      _displaySettingsCache,
       notificationPresenter,
       _invokeSink,
       ApplyRefreshUi);
@@ -87,14 +89,21 @@ public sealed class TrayApplicationContext : ApplicationContext
 
   protected override void Dispose(bool disposing)
   {
-    if (disposing)
+    if (disposing && !_disposed)
     {
+      _disposed = true;
       _timer.Stop();
       _statusWatcher.Dispose();
+      _displaySettingsCache.Dispose();
       _refreshScheduler.Dispose();
       _timer.Dispose();
       _notifyIcon.Visible = false;
+      var icon = _notifyIcon.Icon;
+      var menu = _notifyIcon.ContextMenuStrip;
+      _notifyIcon.ContextMenuStrip = null;
       _notifyIcon.Dispose();
+      menu?.Dispose();
+      icon?.Dispose();
       _invokeSink.Dispose();
     }
 
@@ -149,6 +158,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _configMutations.SetPaused(value, _root, SmartGuardPaths.StartupLogFile(_root));
         return value;
       });
+      if (_disposed) return;
 
       _statusPaused = next;
       _pauseItem.Text = TrayPauseState.MenuText(_statusPaused);
@@ -156,11 +166,13 @@ public sealed class TrayApplicationContext : ApplicationContext
     }
     catch (Exception ex)
     {
-      MessageBox.Show($"操作失败：\n{ex.Message}", "智能电源守护", MessageBoxButtons.OK, MessageBoxIcon.Error);
+      if (!_disposed)
+        MessageBox.Show($"操作失败：\n{ex.Message}", "智能电源守护", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
     finally
     {
-      _pauseItem.Enabled = true;
+      if (!_disposed)
+        _pauseItem.Enabled = true;
     }
   }
 
@@ -171,15 +183,16 @@ public sealed class TrayApplicationContext : ApplicationContext
     try
     {
       await Task.Run(() => HighPerformanceBoost.Apply(_configRepository, _root, new PowerPlanActivator()));
-      ScheduleRefresh();
+      if (!_disposed) ScheduleRefresh();
     }
     catch (Exception ex)
     {
-      MessageBox.Show($"切换失败：\n{ex.Message}", "智能电源守护", MessageBoxButtons.OK, MessageBoxIcon.Error);
+      if (!_disposed)
+        MessageBox.Show($"切换失败：\n{ex.Message}", "智能电源守护", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
     finally
     {
-      if (item is not null) item.Enabled = true;
+      if (!_disposed && item is not null) item.Enabled = true;
     }
   }
 

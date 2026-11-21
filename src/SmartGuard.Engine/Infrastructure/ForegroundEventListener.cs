@@ -193,25 +193,36 @@ internal sealed class ForegroundEventListener : IDisposable
   /// </summary>
   private static bool PumpUntilStopViaWin32(WaitHandle stopHandle)
   {
-    var handles = new[] { stopHandle.SafeWaitHandle.DangerousGetHandle() };
-    while (true)
+    var safeHandle = stopHandle.SafeWaitHandle;
+    var addedRef = false;
+    try
     {
-      var wait = MsgWaitForMultipleObjectsEx(1, handles, InfiniteTimeoutMs, QsAllPosted, MwmoInputAvailable);
-      if (wait == WaitObject0)
-        return true;
-      if (wait == WaitFailed)
-        return false;
-
-      while (PeekMessage(out var message, IntPtr.Zero, 0, 0, PmRemove))
+      safeHandle.DangerousAddRef(ref addedRef);
+      var handles = new[] { safeHandle.DangerousGetHandle() };
+      while (true)
       {
-        if (message.Message == WmQuit)
+        var wait = MsgWaitForMultipleObjectsEx(1, handles, InfiniteTimeoutMs, QsAllPosted, MwmoInputAvailable);
+        if (wait == WaitObject0)
           return true;
-        _ = TranslateMessage(ref message);
-        _ = DispatchMessage(ref message);
-      }
+        if (wait == WaitFailed)
+          return false;
 
-      if (stopHandle.WaitOne(0))
-        return true;
+        while (PeekMessage(out var message, IntPtr.Zero, 0, 0, PmRemove))
+        {
+          if (message.Message == WmQuit)
+            return stopHandle.WaitOne(0);
+          _ = TranslateMessage(ref message);
+          _ = DispatchMessage(ref message);
+        }
+
+        if (stopHandle.WaitOne(0))
+          return true;
+      }
+    }
+    finally
+    {
+      if (addedRef)
+        safeHandle.DangerousRelease();
     }
   }
 

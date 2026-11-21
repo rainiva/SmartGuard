@@ -153,8 +153,7 @@ internal sealed class GuardianCycleCoordinator
     if (HasPendingForegroundSignal)
     {
       var lightRemaining = _lightRecheckFloor.Ticks - ElapsedSince(_lastLightRecheck, now);
-      if (lightRemaining > 0)
-        delayTicks = Math.Min(delayTicks, lightRemaining);
+      delayTicks = Math.Min(delayTicks, Math.Max(0, lightRemaining));
     }
 
     if (_fullEvaluationPending)

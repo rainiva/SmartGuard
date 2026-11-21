@@ -54,6 +54,12 @@ internal sealed partial class GuardianIterationRunner(
   Action<WmiProbeObservation>? observeNativeProbe = null)
 {
   private readonly GuardObservationTracker _observations = observationTracker ?? new();
+  private readonly DateTime _monotonicEpochUtc = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+  private readonly long _monotonicEpochTimestamp = (timeProvider ?? TimeProvider.System).GetTimestamp();
+
+  private DateTime MonotonicNow(TimeProvider time)
+    => _monotonicEpochUtc + time.GetElapsedTime(_monotonicEpochTimestamp);
+
   public async Task RunAsync(
     GuardianLoopIterationState state,
     GuardianIterationContext context,
@@ -63,13 +69,11 @@ internal sealed partial class GuardianIterationRunner(
     OperationIdContext.GenerateNew();
     TraceIdContext.GenerateNew();
     var time = timeProvider ?? TimeProvider.System;
-    var nowUtc = time.GetUtcNow();
     bool PolicyMutationAllowed() => context.AllowPolicyMutation && (canMutatePolicy?.Invoke() ?? true);
     var configRead = loadConfig();
     GuardConfig? configOpt = configRead.Config;
     var configAvailable = configRead.IsValid && configOpt is not null;
-    var planCatalog = state.PlanCatalog ?? await LoadPlanCatalogAsync(cancellationToken);
-    state.PlanCatalog = planCatalog;
+    var planCatalog = state.PlanCatalog ?? await LoadPlanCatalogAsync(state, time, cancellationToken);
     if (context.ResetIdleEpoch)
     {
       idleTracker.ResetAfterResume();
@@ -93,10 +97,12 @@ internal sealed partial class GuardianIterationRunner(
       // 继续观察当前计划并发布观测负载，观察到的计划吸收为基线（非守护期间不产生积压纠偏）。
       AbsorbPlanAsBaseline(state, current);
       state.LastForegroundAdmitted = false;
-      ObserveUnavailable(configRead, current, GuardStatusCodes.Reasons.ConfigUnavailable, time.GetUtcNow());
+      state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
+      var observedAt = time.GetUtcNow();
+      ObserveUnavailable(configRead, current, GuardStatusCodes.Reasons.ConfigUnavailable, observedAt);
       var brightnessDuringDegrade = ReadBrightness(cancellationToken);
       publisher.Publish(CreateDegradedObservationPayload(
-        state, nowUtc, current, planCatalog, idle, isOnAc, batteryPercent, brightnessDuringDegrade));
+        state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, brightnessDuringDegrade));
       return;
     }
 
@@ -104,10 +110,11 @@ internal sealed partial class GuardianIterationRunner(
     {
       state.ResetForegroundObservation();
       LogPlanProbeFailure(configOpt!, planProbe);
+      state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
       ObserveUnavailable(configRead, current, GuardStatusCodes.Reasons.ProbeFailed, time.GetUtcNow());
       // 探测失败同样必须发布状态：否则 UI 停留在上一轮原因，无法解释守护暂停纠偏。
       publisher.Publish(CreateProbeFailedObservationPayload(
-        state, configOpt!, nowUtc, current, planCatalog, idle, isOnAc, batteryPercent, bright: ReadBrightness(cancellationToken)));
+        state, configOpt!, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright: ReadBrightness(cancellationToken)));
       return;
     }
 
@@ -145,6 +152,7 @@ internal sealed partial class GuardianIterationRunner(
         state.ResetForegroundObservation();
         AbsorbPlanAsBaseline(state, current);
         state.LastForegroundAdmitted = false;
+        state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
         ObserveUnavailable(latest, current, GuardStatusCodes.Reasons.ConfigUnavailable, time.GetUtcNow());
         publisher.Publish(CreateDegradedObservationPayload(
           state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright));
@@ -299,7 +307,7 @@ internal sealed partial class GuardianIterationRunner(
         heartbeatSchedule.MarkAccepted();
     }
 
-    var now = DateTime.Now;
+    var now = MonotonicNow(time);
     var notifyEvent = NotificationEventComposer.Compose(
       externalChangeDetected,
       planSwitched,
@@ -327,13 +335,14 @@ internal sealed partial class GuardianIterationRunner(
       now);
 
     var (guardSource, guardReason) = ResolveGuardStatusCodes(decision, PolicyMutationAllowed());
+    var publishUtc = time.GetUtcNow();
     ObserveFinal(configRead, foreground, decision, state, guardSource, guardReason, current,
       planSwitched ? "verified" : planApplyFailed ? "failed" :
-      PolicyMutationAllowed() && expected is not null && current == expected ? "already-satisfied" : "not-attempted", time.GetUtcNow());
+      PolicyMutationAllowed() && expected is not null && current == expected ? "already-satisfied" : "not-attempted", publishUtc);
 
     publisher.Publish(new StatusPayload
     {
-      timestamp = nowUtc.ToString("O"),
+      timestamp = publishUtc.ToString("O"),
       currentPlan = ResolvePlanName(current, config, planCatalog, activePlanInfo),
       currentPlanGUID = current?.ToString(),
       expectedPlan = expected is null ? null : ResolvePlanName(expected, config, planCatalog, activePlanInfo),

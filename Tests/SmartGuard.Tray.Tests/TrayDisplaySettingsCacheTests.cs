@@ -148,4 +148,21 @@ public class TrayDisplaySettingsCacheTests
 
         loadCount.Should().Be(2);
     }
+
+    [Fact]
+    public void TrayDisplaySettingsCache_implements_IDisposable_and_can_be_disposed_safely()
+    {
+        TrayDisplaySettingsCache.ResetForTests();
+        var cache = new TrayDisplaySettingsCache(() => new TrayNotificationPreferences(true, true));
+
+        cache.Should().BeAssignableTo<IDisposable>("TrayDisplaySettingsCache 持有 FileSystemWatcher，必须实现 IDisposable 以释放句柄");
+        var disposable = (object)cache as IDisposable;
+        disposable.Should().NotBeNull();
+        var act = () =>
+        {
+            disposable!.Dispose();
+            disposable.Dispose();
+        };
+        act.Should().NotThrow();
+    }
 }

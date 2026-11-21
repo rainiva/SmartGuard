@@ -12,6 +12,8 @@ internal sealed partial class GuardianIterationRunner
   private readonly Dictionary<string, (string Kind, long Count, long At)> _processFailures = new();
   private PowerPlanFailureKind? _lastPlanProbeFailure;
   private long _lastPlanProbeWarningAt, _suppressedPlanProbeWarnings;
+  private long? _lastPlanCatalogFailureAt;
+  private static readonly TimeSpan PlanCatalogRetryCooldown = TimeSpan.FromSeconds(60);
 
   private void LogPlanProbeFailure(GuardConfig config, PowerPlanProbeResult probe)
   {
@@ -116,8 +118,16 @@ internal sealed partial class GuardianIterationRunner
     }
   }
 
-  private async Task<IReadOnlyDictionary<Guid, string>> LoadPlanCatalogAsync(CancellationToken token)
+  private async Task<IReadOnlyDictionary<Guid, string>> LoadPlanCatalogAsync(
+    GuardianLoopIterationState state,
+    TimeProvider time,
+    CancellationToken token)
   {
+    var now = time.GetTimestamp();
+    if (_lastPlanCatalogFailureAt is long failedAt
+        && time.GetElapsedTime(failedAt, now) < PlanCatalogRetryCooldown)
+      return new Dictionary<Guid, string>();
+
     PowerSchemeStatus? firstFailure = null;
     var catalog = await PowerPlanCatalogProvider.TryLoadOnceAsync(token, status =>
     {
@@ -126,6 +136,15 @@ internal sealed partial class GuardianIterationRunner
     token.ThrowIfCancellationRequested();
     // One aggregate outcome per load keeps per-operation recovery semantics.
     ReportSchemeStatus("plan-catalog", firstFailure ?? new PowerSchemeStatus("none", null, 0));
+    if (firstFailure is null)
+    {
+      _lastPlanCatalogFailureAt = null;
+      state.PlanCatalog = catalog;
+    }
+    else
+    {
+      _lastPlanCatalogFailureAt = time.GetTimestamp();
+    }
     return catalog;
   }
 }

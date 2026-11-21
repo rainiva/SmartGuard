@@ -9,7 +9,7 @@ public sealed partial class GuardianLoop
 {
   private void ObserveNativeProbe(WmiProbeObservation observation)
   {
-    var level = observation.Recovered ? LogLevel.Info : LogLevel.Warn;
+    var level = observation.Recovered || observation.FailureKind == "unavailable" ? LogLevel.Info : LogLevel.Warn;
     // A probe failure must not perform another configuration read or disk write.
     // The existing consumer owns persistence, fallback and the crash-ring boundary.
     if (LogLevelFilter.ShouldWrite(level, CaptureLogSettings(null).MinimumLevel))
@@ -77,7 +77,8 @@ public sealed partial class GuardianLoop
       properties["cleanupEvidence"] = JsonSerializer.SerializeToElement(cleanupEvidence);
     if (observation.PendingCleanupEvidence is { } pendingEvidence)
       properties["pendingCleanupEvidence"] = JsonSerializer.SerializeToElement(pendingEvidence);
-    return EngineLogEvents.Create(observation.Recovered ? LogLevel.Info : LogLevel.Warn,
+    return EngineLogEvents.Create(
+      observation.Recovered || observation.FailureKind == "unavailable" ? LogLevel.Info : LogLevel.Warn,
       observation.Recovered ? EventNameRegistry.NativeProbeRecovered : EventNameRegistry.NativeProbeFailed,
       message, OperationIdContext.Current, TraceIdContext.Current, properties: properties);
   }

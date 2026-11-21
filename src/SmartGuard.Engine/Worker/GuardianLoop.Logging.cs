@@ -12,6 +12,7 @@ public sealed partial class GuardianLoop
   private readonly object _logSettingsGate = new();
   private LogSettingsSnapshot _lastLogSettings;
   private long? _lastSupplementalMaintenance;
+  private long? _lastLogHealthPublishErrorAt;
 
   private LogSettingsSnapshot CaptureLogSettings(GuardConfig? config)
   {
@@ -76,6 +77,8 @@ public sealed partial class GuardianLoop
     GuardConfig? config,
     IReadOnlyList<PowerLifecycleSignal> transitions)
   {
+    if (transitions.Count == 0 || !LogLevelFilter.ShouldWrite(LogLevel.Info, CaptureLogSettings(config).MinimumLevel))
+      return;
     foreach (var signal in transitions)
     {
       var (eventName, message) = signal.Kind switch
@@ -177,14 +180,24 @@ public sealed partial class GuardianLoop
 
   private void TryPublishLogHealth()
   {
-    try { _publisher.PublishLogHealth(_logPipeline.SampleLogHealth()); }
+    try
+    {
+      _publisher.PublishLogHealth(_logPipeline.SampleLogHealth());
+      _lastLogHealthPublishErrorAt = null;
+    }
     catch
     {
       // State IO has the same local-failure boundary as ordinary status
       // publication. It cannot turn logging degradation into guard shutdown.
-      if (_logPipeline.State == LogPipelineState.Running)
+      var now = _observationTime.GetTimestamp();
+      if (_logPipeline.State == LogPipelineState.Running
+          && (_lastLogHealthPublishErrorAt is null
+              || _observationTime.GetElapsedTime(_lastLogHealthPublishErrorAt.Value, now) >= TimeSpan.FromMinutes(5)))
+      {
+        _lastLogHealthPublishErrorAt = now;
         EnqueueLog(LogLevel.Error, EngineLogEvents.Create(LogLevel.Error,
           EventNameRegistry.IterationError, "日志健康状态发布失败"));
+      }
     }
   }
 

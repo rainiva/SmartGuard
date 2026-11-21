@@ -1,0 +1,210 @@
+using System.Text.Json;
+using FluentAssertions;
+using SmartGuard.Configuration;
+using SmartGuard.Contracts;
+using SmartGuard.Engine.Domain;
+using SmartGuard.Engine.Infrastructure;
+using SmartGuard.Engine.Worker;
+
+namespace SmartGuard.Engine.Tests;
+
+public class Phase4LongRunReliabilityTests : IDisposable
+{
+  private readonly string _tempDir;
+
+  public Phase4LongRunReliabilityTests()
+  {
+    _tempDir = Path.Combine(Path.GetTempPath(), "SmartGuardPhase4Eng_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(_tempDir);
+  }
+
+  public void Dispose()
+  {
+    try { Directory.Delete(_tempDir, recursive: true); } catch { }
+  }
+
+  [Fact]
+  public void WmiProbeProcess_unavailable_applies_long_cooldown_and_logs_info_level()
+  {
+    var clock = new ManualTimeProvider();
+    var events = new List<WmiProbeObservation>();
+    var calls = 0;
+    var probe = new WmiProbeProcess((_, _, _, _) =>
+    {
+      calls++;
+      return Task.FromResult(new PowerCfgCommandResult(false, false, 3, "SGWMI1|error|unavailable", ""));
+    }, clock, events.Add);
+
+    // 首次探测返回 unavailable：记录一次
+    probe.ReadBrightness().Should().Be(-1);
+    calls.Should().Be(1);
+    events.Should().ContainSingle();
+    GuardianLoop.CreateNativeProbeEvent(events[0]).Severity.Should().Be(LogSeverity.Info,
+      "明确无硬件能力（unavailable）应记录为 Info，避免每分钟以 Warn 挤爆 CrashRingBuffer");
+
+    // 30 秒和 10 分钟后仍处于长冷却，不得反复冷启动 WMI 子进程，也不得每 60 秒刷日志
+    clock.Advance(TimeSpan.FromSeconds(30));
+    probe.ReadBrightness().Should().Be(-1);
+    clock.Advance(TimeSpan.FromMinutes(10));
+    probe.ReadBrightness().Should().Be(-1);
+    calls.Should().Be(1, "unavailable 在 30 分钟长冷却期内不得重启子进程");
+    events.Should().ContainSingle("unavailable 在长抑制窗口内不得每分钟重复上报");
+
+    // 超过 30 分钟后允许重新探测一次
+    clock.Advance(TimeSpan.FromMinutes(20));
+    probe.ReadBrightness().Should().Be(-1);
+    calls.Should().Be(2);
+  }
+
+  [Fact]
+  public void StatusPublisher_log_health_write_does_not_defer_guard_freshness_refresh()
+  {
+    var statusPath = Path.Combine(_tempDir, "SmartGuard.status.json");
+    var clock = new ManualTimeProvider();
+    var publisher = new StatusPublisher(statusPath, clock, TimeSpan.FromSeconds(60));
+    var planGuid = Guid.NewGuid().ToString();
+
+    var t0 = clock.GetUtcNow().ToString("O");
+    publisher.Publish(new StatusPayload
+    {
+      timestamp = t0,
+      currentPlan = "平衡",
+      currentPlanGUID = planGuid,
+      expectedPlan = "平衡",
+      idleSeconds = 0,
+      isOnAC = true,
+      batteryPercent = 90,
+      brightness = 60,
+      paused = false,
+      logHealth = new LogHealthStatus(LogHealthCodes.Healthy, clock.GetUtcNow(), 1, 0, 0, 0, 0, 0),
+    });
+
+    // t=59s 日志健康变化触发轻路径写盘（携带的是旧 timestamp t0）
+    clock.Advance(TimeSpan.FromSeconds(59));
+    publisher.PublishLogHealth(new LogHealthStatus(LogHealthCodes.Degraded, clock.GetUtcNow(), 1, 1, 0, 0, 0, 0));
+
+    // t=60s 守护轮次正常发布新 timestamp t60（其余业务字段不变）：不能被 t=59s 的轻路径写入推迟刷新
+    clock.Advance(TimeSpan.FromSeconds(1));
+    var t60 = clock.GetUtcNow().ToString("O");
+    publisher.Publish(new StatusPayload
+    {
+      timestamp = t60,
+      currentPlan = "平衡",
+      currentPlanGUID = planGuid,
+      expectedPlan = "平衡",
+      idleSeconds = 0,
+      isOnAC = true,
+      batteryPercent = 90,
+      brightness = 60,
+      paused = false,
+    });
+
+    using var doc = JsonDocument.Parse(File.ReadAllText(statusPath));
+    doc.RootElement.GetProperty("timestamp").GetString().Should().Be(t60);
+  }
+
+  [Fact]
+  public async Task Runner_early_exit_advances_notification_retention_so_expired_event_clears()
+  {
+    var statusPath = Path.Combine(_tempDir, "SmartGuard.status.json");
+    var clock = new ManualTimeProvider();
+    var publisher = new StatusPublisher(statusPath, clock, TimeSpan.FromSeconds(60));
+    var state = new GuardianLoopIterationState
+    {
+      PlanCatalog = new Dictionary<Guid, string>(),
+      NotificationRetention = new NotificationEventRetentionState(
+        new NotificationEvent { id = "old-evt", kind = NotificationKinds.PlanSwitch, title = "旧通知", body = "已切换" },
+        clock.GetUtcNow().UtcDateTime.AddSeconds(30)),
+    };
+
+    var runner = new GuardianIterationRunner(
+      new IdleTracker(clock),
+      new BrightnessService(),
+      publisher,
+      () => GuardConfigReadResult.Unavailable,
+      (_, _, _, _, _, _) => GuardianLogWriteResult.AcceptedByPipeline,
+      _ => { },
+      () => false,
+      new HeartbeatSchedule(clock),
+      readIdleSeconds: () => 0,
+      readBatteryInfo: _ => (90, true),
+      readCurrentPlan: () => new PowerPlanProbeResult(true, new PowerSchemeInfo(Guid.NewGuid(), "平衡"), PowerPlanFailureKind.None, string.Empty),
+      readBrightness: () => 50,
+      timeProvider: clock);
+
+    // 推进超过通知保留窗口（60s+）
+    clock.Advance(TimeSpan.FromMinutes(2));
+    await runner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+
+    state.NotificationRetention.Event.Should().BeNull("配置不可用早退分支也必须推进通知保留期以清除过期通知");
+    var published = StatusJsonReader.TryRead(statusPath);
+    published.Should().NotBeNull();
+    published!.notificationEvent.Should().BeNull();
+  }
+
+  [Fact]
+  public void Coordinator_ComputeWaitDelay_returns_zero_when_foreground_pending_and_light_cooldown_elapsed()
+  {
+    var clock = new ManualTimeProvider();
+    var state = new GuardianLoopIterationState();
+    using var wake = new SemaphoreSlim(0, int.MaxValue);
+    var coordinator = new GuardianCycleCoordinator(
+      () => GuardConfigReadResult.Unavailable,
+      () => ForegroundObservation.Unknown,
+      state,
+      wake,
+      (_, _) => Task.CompletedTask,
+      clock,
+      lightRecheckFloor: TimeSpan.FromSeconds(1),
+      fullEvaluationFloor: TimeSpan.FromSeconds(5));
+
+    // 先推进到下一次完整周期还有 15 秒
+    coordinator.NoteCycleFailure(15);
+    clock.Advance(TimeSpan.FromSeconds(2));
+
+    // 此时 lightRecheckFloor 已过（lightRemaining <= 0），标记待处理前台信号
+    coordinator.MarkForegroundSignal();
+
+    coordinator.ComputeWaitDelay().Should().Be(TimeSpan.Zero,
+      "待处理前台信号且轻路径冷却已到期时应立即唤醒，而非等待剩余的完整轮询周期");
+  }
+
+  [Fact]
+  public void PowerEventWakeListener_delivers_later_resume_when_suspend_was_missed_while_deduping_same_wake_pair()
+  {
+    Action<uint>? native = null;
+    var signals = new List<PowerLifecycleSignal>();
+    var clock = new ManualTimeProvider();
+    PowerEventWakeListener.SubscribeOverrideForTests = _ => { };
+    PowerEventWakeListener.NativeRegisterOverrideForTests = callback =>
+    {
+      native = callback;
+      return new DummyDisposable();
+    };
+    try
+    {
+      using var listener = PowerEventWakeListener.Create(signals.Add, clock);
+      native.Should().NotBeNull();
+
+      // 第一次唤醒：未先发 Suspend (4)，紧邻的 18 + 7 应合并为 1 次 Resumed
+      native!(18);
+      native(7);
+      signals.Count(s => s.Kind == PowerLifecycleKind.Resumed).Should().Be(1);
+
+      // 超过去抖窗口（10s）后再次唤醒（仍漏发 Suspend）：不得永久吞掉后续 Resumed
+      clock.Advance(TimeSpan.FromSeconds(15));
+      native(18);
+      signals.Count(s => s.Kind == PowerLifecycleKind.Resumed).Should().Be(2);
+    }
+    finally
+    {
+      PowerEventWakeListener.SubscribeOverrideForTests = null;
+      PowerEventWakeListener.NativeRegisterOverrideForTests = null;
+    }
+  }
+
+  private sealed class DummyDisposable : IDisposable
+  {
+    public void Dispose() { }
+  }
+}

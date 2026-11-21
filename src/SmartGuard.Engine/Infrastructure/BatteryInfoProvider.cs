@@ -5,8 +5,8 @@ namespace SmartGuard.Engine.Infrastructure;
 public static class BatteryInfoProvider
 {
   private static (int Percent, bool IsOnAc)? _cache;
-  private static DateTime _cacheAt = DateTime.MinValue;
-  private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(5);
+  private static long _cacheAtTick = long.MinValue;
+  private const long CacheTtlMs = 5_000;
   internal static Func<(int Percent, bool IsOnAc)>? ReadCoreOverrideForTests;
 
   [StructLayout(LayoutKind.Sequential)]
@@ -30,25 +30,26 @@ public static class BatteryInfoProvider
   internal static (int Percent, bool IsOnAc) GetBatteryInfo(bool forceRefresh,
     CancellationToken cancellationToken, WmiProbeProcess? probe = null)
   {
-    if (!forceRefresh && _cache is { } cached && DateTime.UtcNow - _cacheAt < CacheTtl)
+    var nowTick = Environment.TickCount64;
+    if (!forceRefresh && _cache is { } cached && _cacheAtTick != long.MinValue && nowTick - _cacheAtTick < CacheTtlMs)
       return cached;
 
     var result = ReadCore(cancellationToken, probe ?? WmiProbeProcess.Shared);
     _cache = result;
-    _cacheAt = DateTime.UtcNow;
+    _cacheAtTick = Environment.TickCount64;
     return result;
   }
 
   internal static void InvalidateCache()
   {
     _cache = null;
-    _cacheAt = DateTime.MinValue;
+    _cacheAtTick = long.MinValue;
   }
 
   internal static void SetCacheForTests(int percent, bool isOnAc)
   {
     _cache = (percent, isOnAc);
-    _cacheAt = DateTime.UtcNow;
+    _cacheAtTick = Environment.TickCount64;
   }
 
   private static (int Percent, bool IsOnAc) ReadCore(CancellationToken cancellationToken, WmiProbeProcess probe)

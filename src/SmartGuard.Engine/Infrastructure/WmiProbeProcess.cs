@@ -11,6 +11,10 @@ internal sealed class WmiProbeProcess
 {
   internal static WmiProbeProcess Shared { get; } = new();
   private static readonly TimeSpan Budget = TimeSpan.FromSeconds(2);
+  private static readonly TimeSpan DefaultFailureCooldown = TimeSpan.FromSeconds(30);
+  private static readonly TimeSpan UnavailableCooldown = TimeSpan.FromMinutes(30);
+  private static readonly TimeSpan DefaultReportInterval = TimeSpan.FromSeconds(60);
+  private static readonly TimeSpan UnavailableReportInterval = TimeSpan.FromHours(6);
   internal const int CancellationCleanupGraceMilliseconds = 500;
   private readonly Func<string, string, TimeSpan, CancellationToken, Task<PowerCfgCommandResult>> _execute;
   private readonly TimeProvider _time;
@@ -64,7 +68,10 @@ internal sealed class WmiProbeProcess
     try
     {
       if (token.IsCancellationRequested) return null;
-      var executable = Path.ChangeExtension(typeof(Program).Assembly.Location, ".exe");
+      var assemblyLocation = typeof(Program).Assembly.Location;
+      var executable = !string.IsNullOrEmpty(assemblyLocation)
+        ? Path.ChangeExtension(assemblyLocation, ".exe")
+        : Environment.ProcessPath ?? string.Empty;
       var arguments = "--wmi-probe " + operation + (level is { } value ? " " + value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "");
       var pending = _execute(executable, arguments, Budget, token);
       PowerCfgCommandResult result;
@@ -194,17 +201,24 @@ internal sealed class WmiProbeProcess
     return acquired;
   }
 
+  private static TimeSpan CooldownFor(string kind)
+    => kind == "unavailable" ? UnavailableCooldown : DefaultFailureCooldown;
+
+  private static TimeSpan ReportIntervalFor(string kind)
+    => kind == "unavailable" ? UnavailableReportInterval : DefaultReportInterval;
+
   private bool InCooldown(string operation)
-    => _failures.TryGetValue(operation, out var failed) && _time.GetElapsedTime(failed.FailedAt) < TimeSpan.FromSeconds(30);
+    => _failures.TryGetValue(operation, out var failed) && _time.GetElapsedTime(failed.FailedAt) < CooldownFor(failed.Kind);
 
   // Unchanged behaviour of the old admission block: a rejected request only counts toward this
-  // operation's own failure summary (never another operation's), reported at most every 60 seconds.
+  // operation's own failure summary (never another operation's), reported at most every 60 seconds
+  // (or 6 hours for hardware-unavailable).
   private WmiProbeObservation? CountRejectedFailure(string operation)
   {
     if (!_failures.TryGetValue(operation, out var failed)) return null;
     WmiProbeObservation? summary = null;
     failed = failed with { Suppressed = failed.Suppressed + 1 };
-    if (_time.GetElapsedTime(failed.ReportedAt) >= TimeSpan.FromSeconds(60))
+    if (_time.GetElapsedTime(failed.ReportedAt) >= ReportIntervalFor(failed.Kind))
     {
       summary = Observation(operation, failed.Kind, failed.Elapsed, failed.Terminated, failed.ExitCode, false, failed.Suppressed);
       failed = failed with { ReportedAt = _time.GetTimestamp(), Suppressed = 0 };
@@ -266,7 +280,7 @@ internal sealed class WmiProbeProcess
         _pendingSince = _time.GetTimestamp();
       }
       var report = !_failures.TryGetValue(operation, out var previous) || previous.Kind != kind ||
-        _time.GetElapsedTime(previous.ReportedAt) >= TimeSpan.FromSeconds(60);
+        _time.GetElapsedTime(previous.ReportedAt) >= ReportIntervalFor(kind);
       var suppressed = previous?.Suppressed ?? 0;
       if (!report) suppressed++; // Repeated actual failures are also coalesced observations.
       _failures[operation] = new(kind, report ? _time.GetTimestamp() : previous!.ReportedAt,

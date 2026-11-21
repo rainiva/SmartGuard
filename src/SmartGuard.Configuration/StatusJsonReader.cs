@@ -15,15 +15,25 @@ public static class StatusJsonReader
     if (!File.Exists(statusPath))
       return null;
 
-    try
+    int[] retryDelaysMs = [10, 20, 40];
+    for (var attempt = 0; attempt <= retryDelaysMs.Length; attempt++)
     {
-      using var stream = new FileStream(statusPath, FileMode.Open, FileAccess.Read,
-        FileShare.ReadWrite | FileShare.Delete);
-      return JsonSerializer.Deserialize<StatusPayload>(stream, JsonOptions);
+      try
+      {
+        using var stream = new FileStream(statusPath, FileMode.Open, FileAccess.Read,
+          FileShare.ReadWrite | FileShare.Delete);
+        return JsonSerializer.Deserialize<StatusPayload>(stream, JsonOptions);
+      }
+      catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < retryDelaysMs.Length)
+      {
+        Thread.Sleep(retryDelaysMs[attempt]);
+      }
+      catch
+      {
+        return null;
+      }
     }
-    catch
-    {
-      return null;
-    }
+
+    return null;
   }
 }

@@ -34,7 +34,10 @@ public sealed class LogPipeline
   private long? _pendingSince;
   private bool _congested;
   private long _rejectionSerial, _sampledRejections;
+  private long _consumerWakeCount;
   private System.Timers.Timer? _healthTimer;
+
+  internal long ConsumerWakeCountForTests => Interlocked.Read(ref _consumerWakeCount);
 
   public LogPipeline(Func<IReadOnlyList<LogEvent>, LogBatchWriteResult> writeBatch, LogPipelineOptions? options = null, TimeProvider? timeProvider = null)
   {
@@ -134,7 +137,8 @@ public sealed class LogPipeline
         else _acceptedNormal++;
         _pendingSince ??= _time.GetTimestamp();
         Interlocked.Increment(ref _enqueued);
-        if (++_pendingSinceFlush >= _options.MaxBatchSize) SignalConsumer();
+        var pending = ++_pendingSinceFlush;
+        if (pending == 1 || pending >= _options.MaxBatchSize) SignalConsumer();
         return true;
       }
       CountDrop(priority);
@@ -189,12 +193,11 @@ public sealed class LogPipeline
   public void StartHealthReporting(LogPipelineHealth health, TimeSpan interval)
   {
     StopHealthReporting();
-    _healthTimer = new System.Timers.Timer(interval.TotalMilliseconds)
+    var timer = new System.Timers.Timer(interval.TotalMilliseconds)
     {
       AutoReset = true,
-      Enabled = true
     };
-    _healthTimer.Elapsed += (_, _) =>
+    timer.Elapsed += (_, _) =>
     {
       try
       {
@@ -207,6 +210,8 @@ public sealed class LogPipeline
         // 健康报告异常绝不影响管线主路径
       }
     };
+    timer.Enabled = true;
+    _healthTimer = timer;
   }
 
   public void StopHealthReporting()
@@ -289,9 +294,11 @@ public sealed class LogPipeline
     try
     {
       var allOk = true;
+      var batch = new List<LogEvent>(_options.MaxBatchSize);
       while (_processedNormal < normal || _processedHigh < high)
       {
-        var batch = TryFillBatch(normal, high, out var normals, out var highs);
+        batch.Clear();
+        TryFillBatch(normal, high, batch, out var normals, out var highs);
         if (batch.Count == 0) return false;
         allOk &= WriteBatch(batch, normals, highs);
       }
@@ -345,9 +352,46 @@ public sealed class LogPipeline
   {
     try
     {
+      var batch = new List<LogEvent>(_options.MaxBatchSize);
       while (true)
       {
-        await _wakeSignal.WaitAsync(TimeSpan.FromMilliseconds(_options.FlushIntervalMs)).ConfigureAwait(false);
+        bool hasPending;
+        bool immediate;
+        lock (_gate)
+        {
+          CompleteReadyGeneration();
+          if (_stopRequested && _processedNormal >= _stopNormal && _processedHigh >= _stopHigh)
+            return Volatile.Read(ref _consumerFailed) == 0
+              && Volatile.Read(ref _consumption).Lost == _stopLostBaseline && !_stopTimedOut;
+          hasPending = _processedNormal < _acceptedNormal || _processedHigh < _acceptedHigh;
+          immediate = _stopRequested || _activeFlush is not null || _pendingSinceFlush >= _options.MaxBatchSize;
+        }
+
+        if (!immediate)
+        {
+          if (!hasPending)
+          {
+            // Idle wait: zero periodic wakeups and zero allocations while queues are empty.
+            await _wakeSignal.WaitAsync().ConfigureAwait(false);
+            Interlocked.Increment(ref _consumerWakeCount);
+            lock (_gate)
+            {
+              hasPending = _processedNormal < _acceptedNormal || _processedHigh < _acceptedHigh;
+              immediate = _stopRequested || _activeFlush is not null || _pendingSinceFlush >= _options.MaxBatchSize;
+            }
+            if (!immediate && hasPending)
+            {
+              await _wakeSignal.WaitAsync(TimeSpan.FromMilliseconds(_options.FlushIntervalMs)).ConfigureAwait(false);
+              Interlocked.Increment(ref _consumerWakeCount);
+            }
+          }
+          else
+          {
+            await _wakeSignal.WaitAsync(TimeSpan.FromMilliseconds(_options.FlushIntervalMs)).ConfigureAwait(false);
+            Interlocked.Increment(ref _consumerWakeCount);
+          }
+        }
+
         while (true)
         {
           long normal, high;
@@ -361,7 +405,8 @@ public sealed class LogPipeline
             high = _activeFlush?.High ?? (_stopRequested ? _stopHigh : _acceptedHigh);
             _pendingSinceFlush = 0;
           }
-          var batch = TryFillBatch(normal, high, out var normals, out var highs);
+          batch.Clear();
+          TryFillBatch(normal, high, batch, out var normals, out var highs);
           if (batch.Count == 0) break;
           WriteBatch(batch, normals, highs);
         }
@@ -374,6 +419,7 @@ public sealed class LogPipeline
     }
     finally
     {
+      StopHealthReporting();
       lock (_gate)
       {
         Volatile.Write(ref _state, (int)LogPipelineState.Stopped);
@@ -415,10 +461,9 @@ public sealed class LogPipeline
     else Interlocked.Increment(ref _droppedNormal);
   }
 
-  private List<LogEvent> TryFillBatch(long normalWatermark, long highWatermark, out int normals, out int highs)
+  private void TryFillBatch(long normalWatermark, long highWatermark, List<LogEvent> batch, out int normals, out int highs)
   {
     normals = highs = 0;
-    var batch = new List<LogEvent>(_options.MaxBatchSize);
     while (batch.Count < _options.MaxBatchSize && _processedHigh + highs < highWatermark && _highQueue.Reader.TryRead(out var high))
     {
       batch.Add(high);
@@ -429,7 +474,6 @@ public sealed class LogPipeline
       batch.Add(normal);
       normals++;
     }
-    return batch;
   }
 
   private static BoundedChannelOptions CreateBoundedOptions(int capacity) => new(capacity)
