@@ -18,9 +18,12 @@ public static class ScheduledTaskRegistrar
 
   public static IReadOnlyList<string> TaskNames { get; } = [GuardianTaskName, TrayTaskName];
 
+  private const int SchTasksTimeoutMs = 15_000;
+
   public static ScheduledTaskLaunchSpec BuildGuardianLaunchSpec(string root)
   {
-    var engineExe = SmartGuardPaths.EngineExe(root);
+    var normalizedRoot = NormalizeRootForArgument(root);
+    var engineExe = SmartGuardPaths.EngineExe(normalizedRoot);
     if (!File.Exists(engineExe))
     {
       throw new FileNotFoundException(
@@ -28,12 +31,13 @@ public static class ScheduledTaskRegistrar
         engineExe);
     }
 
-    return new ScheduledTaskLaunchSpec(engineExe, $"--root \"{root}\"", root);
+    return new ScheduledTaskLaunchSpec(engineExe, $"--root \"{normalizedRoot}\"", normalizedRoot);
   }
 
   public static ScheduledTaskLaunchSpec BuildTrayLaunchSpec(string root)
   {
-    var trayExe = SmartGuardPaths.TrayExe(root);
+    var normalizedRoot = NormalizeRootForArgument(root);
+    var trayExe = SmartGuardPaths.TrayExe(normalizedRoot);
     if (!File.Exists(trayExe))
     {
       throw new FileNotFoundException(
@@ -41,7 +45,16 @@ public static class ScheduledTaskRegistrar
         trayExe);
     }
 
-    return new ScheduledTaskLaunchSpec(trayExe, $"--root \"{root}\"", root);
+    return new ScheduledTaskLaunchSpec(trayExe, $"--root \"{normalizedRoot}\"", normalizedRoot);
+  }
+
+  private static string NormalizeRootForArgument(string root)
+  {
+    if (string.IsNullOrEmpty(root))
+      return root;
+
+    var trimmed = root.TrimEnd('\\', '/');
+    return trimmed.Length == 2 && trimmed[1] == ':' ? root : trimmed;
   }
 
   public static string BuildTaskXml(string taskName, ScheduledTaskLaunchSpec launch, ScheduledTaskRunLevel runLevel)
@@ -140,11 +153,14 @@ public static class ScheduledTaskRegistrar
         FileName = "schtasks.exe",
         Arguments = $"/Query /TN \"{taskName}\" /FO LIST",
         UseShellExecute = false,
-        RedirectStandardOutput = true,
         CreateNoWindow = true,
       });
       if (process is null) return false;
-      process.WaitForExit();
+      if (!process.WaitForExit(SchTasksTimeoutMs))
+      {
+        try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
+        return false;
+      }
       return process.ExitCode == 0;
     }
     catch
@@ -163,7 +179,11 @@ public static class ScheduledTaskRegistrar
       CreateNoWindow = true,
     });
     if (process is null) return 1;
-    process.WaitForExit();
+    if (!process.WaitForExit(SchTasksTimeoutMs))
+    {
+      try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
+      return 124;
+    }
     return process.ExitCode;
   }
 

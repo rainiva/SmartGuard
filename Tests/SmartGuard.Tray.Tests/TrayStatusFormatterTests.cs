@@ -50,4 +50,41 @@ public class TrayStatusFormatterTests
     TrayStatusFormatter.FormatStatusLine(status)
       .Should().Be("计划：平衡 | 50% 电池 | 已暂停 | 日志状态未知");
   }
+
+  [Fact]
+  public void FormatTooltip_truncates_long_plan_name_within_notify_icon_127_char_limit_while_keeping_stall_alert()
+  {
+    var now = new DateTimeOffset(2026, 11, 21, 8, 0, 0, TimeSpan.Zero);
+    var status = new StatusPayload
+    {
+      timestamp = now.ToString("O"),
+      currentPlan = new string('超', 90) + "自定义电源计划",
+      batteryPercent = 100,
+      isOnAC = true,
+      brightness = 100,
+      guardSource = GuardStatusCodes.Sources.None,
+      guardReason = GuardStatusCodes.Reasons.ProbeFailed,
+      guardHealth = new GuardHealthStatus(GuardHealthCodes.Stalled, now.AddMinutes(-12), GuardHealthCodes.FailureKinds.CallPending),
+      logHealth = new LogHealthStatus(LogHealthCodes.Failed, now, 1, 0, 5, 0, 0, 0),
+    };
+
+    var tooltip = TrayStatusFormatter.FormatTooltip(status, now);
+    tooltip.Length.Should().BeLessThanOrEqualTo(127,
+      "WinForms NotifyIcon.Text throws ArgumentOutOfRangeException when length >= 128");
+    tooltip.Should().Contain("守护已停工", "stall alert must survive tooltip truncation");
+    tooltip.Should().Contain("日志可能缺失", "log failure alert must survive tooltip truncation");
+  }
+
+  [Fact]
+  public void WinRtToastNotifier_normalizes_32_char_guid_tag_within_win10_17763_16_char_limit()
+  {
+    var fullGuid = Guid.NewGuid().ToString("N");
+    fullGuid.Length.Should().Be(32);
+
+    var normalized = SmartGuard.Tray.Toast.WinRtToastNotifier.NormalizeTag(fullGuid);
+    normalized.Length.Should().BeLessThanOrEqualTo(16,
+      "Windows 10 17763 enforces a 16-character maximum on ToastNotification.Tag");
+    normalized.Should().NotBeNullOrWhiteSpace();
+    SmartGuard.Tray.Toast.WinRtToastNotifier.NormalizeTag("short-tag").Should().Be("short-tag");
+  }
 }

@@ -75,7 +75,7 @@ internal sealed partial class GuardianIterationRunner(
       idleTracker.ResetAfterResume();
       state.ResetForegroundObservation();
     }
-    var idle = (int)idleTracker.Sample(readIdleSeconds ?? IdleDetector.GetIdleSeconds);
+    var idle = SampleIdleSeconds();
     var (batteryPercent, isOnAc) = ReadBattery(context.ForcePowerRefresh, cancellationToken);
     observePowerSource(isOnAc);
     var planProbe = await ReadCurrentPlanAsync(cancellationToken);
@@ -138,7 +138,7 @@ internal sealed partial class GuardianIterationRunner(
       // 强制供电查询也可能回退 WMI，因此必须在最终授权读取之前完成所有慢探测。
       (batteryPercent, isOnAc) = ReadBattery(true, cancellationToken);
       observePowerSource(isOnAc);
-      idle = (int)idleTracker.Sample(readIdleSeconds ?? IdleDetector.GetIdleSeconds);
+      idle = SampleIdleSeconds();
       var latest = loadConfig();
       if (!latest.IsValid || latest.Config is null)
       {
@@ -351,6 +351,18 @@ internal sealed partial class GuardianIterationRunner(
       foregroundEventsAvailable = ResolveForegroundEventsAvailability(config),
       guardHealth = _liveness.Current,
     });
+  }
+
+  private int SampleIdleSeconds()
+  {
+    try
+    {
+      return (int)Math.Min(int.MaxValue, idleTracker.Sample(readIdleSeconds ?? IdleDetector.GetIdleSeconds));
+    }
+    catch (System.ComponentModel.Win32Exception)
+    {
+      return (int)Math.Min(int.MaxValue, idleTracker.SampleUnavailable());
+    }
   }
 
   private ForegroundObservation ReadForegroundForDecision(GuardConfig config)

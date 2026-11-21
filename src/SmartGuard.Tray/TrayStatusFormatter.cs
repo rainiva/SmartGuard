@@ -4,16 +4,30 @@ namespace SmartGuard.Tray;
 
 public static class TrayStatusFormatter
 {
+  internal const int MaxTooltipLength = 127;
+
   public static string FormatTooltip(StatusPayload? status, DateTimeOffset? nowUtc = null)
   {
     if (status is null) return "智能电源守护（等待核心服务）";
     var power = status.isOnAC ? "插电" : "电池";
     var brightness = status.brightness >= 0 ? $"亮度{status.brightness}%" : "亮度未知";
-    var text = $"计划: {status.currentPlan} | {status.batteryPercent}% {power} | {brightness}";
-    if (status.paused) text += " | 已暂停";
-    text += FormatGuardClauseWithSeparator(status, " | ", nowUtc);
-    text += FormatLogHealthClause(status, nowUtc);
-    return text;
+    var suffix = $" | {status.batteryPercent}% {power} | {brightness}";
+    if (status.paused) suffix += " | 已暂停";
+    suffix += FormatGuardClauseWithSeparator(status, " | ", nowUtc);
+    suffix += FormatLogHealthClause(status, nowUtc);
+
+    const string prefix = "计划: ";
+    var plan = status.currentPlan ?? string.Empty;
+    var text = prefix + plan + suffix;
+    if (text.Length <= MaxTooltipLength)
+      return text;
+
+    // Trim long plan names first so high-priority stall/log alerts stay visible.
+    var maxPlanChars = MaxTooltipLength - prefix.Length - suffix.Length;
+    if (maxPlanChars >= 2)
+      return prefix + plan[..(maxPlanChars - 1)] + "…" + suffix;
+
+    return text[..(MaxTooltipLength - 1)] + "…";
   }
 
   public static string FormatStatusLine(StatusPayload? status, DateTimeOffset? nowUtc = null)

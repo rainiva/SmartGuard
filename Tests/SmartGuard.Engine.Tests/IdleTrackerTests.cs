@@ -131,4 +131,33 @@ public class IdleTrackerTests
         time.SetUtcNow(time.GetUtcNow().AddHours(-8));
         tracker.Sample(() => 40).Should().Be(40);
     }
+
+    [Fact]
+    public void Non_input_wake_does_not_leak_sleep_wall_clock_back_into_awake_idle_on_later_samples()
+    {
+        var time = new ManualTimeProvider();
+        var tracker = new IdleTracker(time);
+
+        tracker.Sample(() => 100u).Should().Be(100u);
+        time.Advance(TimeSpan.FromHours(8));
+        tracker.ResetAfterResume();
+
+        // First sample after lid/power-button wake: OS GetLastInputInfo still includes the 8-hour sleep.
+        tracker.Sample(() => 28_800u).Should().Be(0u);
+
+        // Second sample 5s later (resume stabilization finished, user has not touched mouse/keyboard yet).
+        time.Advance(TimeSpan.FromSeconds(5));
+        tracker.Sample(() => 28_805u).Should().Be(5u,
+            "sleep wall clock from GetLastInputInfo must not re-enter awake idle before real user input");
+
+        // Still no input 20s later: awake idle grows strictly by monotonic awake elapsed time.
+        time.Advance(TimeSpan.FromSeconds(20));
+        tracker.Sample(() => 28_825u).Should().Be(25u);
+
+        // Real user activity resets and restores normal tracking.
+        time.Advance(TimeSpan.FromSeconds(2));
+        tracker.Sample(() => 0u).Should().Be(0u);
+        time.Advance(TimeSpan.FromSeconds(30));
+        tracker.Sample(() => 30u).Should().Be(30u);
+    }
 }

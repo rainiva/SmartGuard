@@ -102,7 +102,11 @@ internal sealed class GuardianCycleCoordinator
     var now = _time.GetTimestamp();
     var foregroundPending = Interlocked.Exchange(ref _foregroundPending, 0) == 1;
 
-    if (powerWake || now >= _nextPeriodicDeadline || IsFullEvaluationDue(now)
+    var lifecycleRequiresFull = directive.ResetIdleEpoch
+      || directive.AbsorbCurrentPlanAsBaseline
+      || directive.ForcePowerRefresh;
+
+    if (powerWake || lifecycleRequiresFull || now >= _nextPeriodicDeadline || IsFullEvaluationDue(now)
         || _state.ForegroundObservationRemaining(_time) is { } observationRemaining && observationRemaining <= TimeSpan.Zero
           && ElapsedSince(_lastFullEvaluation, now) >= _fullEvaluationFloor.Ticks)
     {

@@ -188,4 +188,69 @@ public class TrayRefreshSchedulerTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void GuardianRecovery_triggers_for_stale_status_and_retries_after_recovery_or_cooldown()
+    {
+        var now = new DateTimeOffset(2026, 11, 21, 8, 0, 0, TimeSpan.Zero);
+        var stale = new StatusPayload
+        {
+            timestamp = now.AddMinutes(-10).ToString("O"),
+            currentPlan = "平衡",
+            enginePid = 999_999,
+        };
+        var fresh = new StatusPayload
+        {
+            timestamp = now.ToString("O"),
+            currentPlan = "平衡",
+            enginePid = 999_999,
+        };
+
+        TrayGuardianRecoveryHandler.IsStatusUnavailable(null, now).Should().BeTrue();
+        TrayGuardianRecoveryHandler.IsStatusUnavailable(stale, now).Should().BeTrue(
+            "a stale status.json left behind by a crashed Engine must trigger recovery checks");
+        TrayGuardianRecoveryHandler.IsStatusUnavailable(fresh, now).Should().BeFalse();
+
+        var clock = new ManualClock();
+        var attempts = 0;
+        var missed = 0;
+        long? lastAttemptAt = null;
+        void TickUnavailable()
+            => missed = TrayGuardianRecoveryHandler.RegisterUnavailableStatusRead(
+                missed, ref lastAttemptAt, @"C:\SmartGuard", clock, _ => attempts++);
+
+        // Three missed/stale reads trigger the first recovery attempt.
+        TickUnavailable();
+        TickUnavailable();
+        attempts.Should().Be(0);
+        TickUnavailable();
+        attempts.Should().Be(1);
+
+        // Immediately after attempt: cooldown blocks spam retries.
+        TickUnavailable();
+        TickUnavailable();
+        TickUnavailable();
+        attempts.Should().Be(1);
+
+        // After cooldown elapses, continued unavailability retries recovery instead of giving up forever.
+        clock.Advance(TrayGuardianRecoveryHandler.RecoveryCooldown);
+        TickUnavailable();
+        attempts.Should().Be(2);
+
+        // Once status recovers and later crashes again, recovery triggers cleanly after threshold.
+        missed = TrayGuardianRecoveryHandler.ResetAfterHealthyStatus(ref lastAttemptAt);
+        TickUnavailable();
+        TickUnavailable();
+        attempts.Should().Be(2);
+        TickUnavailable();
+        attempts.Should().Be(3);
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        private long _ticks = 1_000_000;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan delta) => _ticks += delta.Ticks;
+    }
 }

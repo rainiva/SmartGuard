@@ -19,7 +19,7 @@ public sealed class TrayApplicationContext : ApplicationContext
   private readonly StatusFileWatcher _statusWatcher;
   private readonly TrayRefreshScheduler _refreshScheduler;
   private int _missedStatusReads;
-  private bool _guardianRecoveryAttempted;
+  private long? _lastGuardianRecoveryTick;
   private bool? _statusPaused;
 
   public TrayApplicationContext(string root)
@@ -107,14 +107,14 @@ public sealed class TrayApplicationContext : ApplicationContext
   {
     if (update.StatusWasMissing)
     {
-      _missedStatusReads = TrayGuardianRecoveryHandler.RegisterMissedStatusRead(
+      _missedStatusReads = TrayGuardianRecoveryHandler.RegisterUnavailableStatusRead(
         _missedStatusReads,
-        ref _guardianRecoveryAttempted,
+        ref _lastGuardianRecoveryTick,
         _root);
     }
     else
     {
-      _missedStatusReads = TrayGuardianRecoveryHandler.ResetMissedStatusReads();
+      _missedStatusReads = TrayGuardianRecoveryHandler.ResetAfterHealthyStatus(ref _lastGuardianRecoveryTick);
     }
 
     if (_displayState.Apply(update.Status))

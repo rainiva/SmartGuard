@@ -18,7 +18,10 @@ public static class GuardianTaskRunner
         UseShellExecute = false,
         CreateNoWindow = true,
       });
-      process?.WaitForExit();
+      if (process is not null && !process.WaitForExit(15000))
+      {
+        try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
+      }
     }
     catch
     {

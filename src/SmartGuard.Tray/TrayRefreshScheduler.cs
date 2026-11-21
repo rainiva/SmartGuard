@@ -155,7 +155,7 @@ internal sealed class TrayRefreshScheduler : IDisposable
         Status = status,
         Notification = uiDecision,
         DedupeState = nextDedupe,
-        StatusWasMissing = status is null,
+        StatusWasMissing = TrayGuardianRecoveryHandler.IsStatusUnavailable(status, DateTimeOffset.UtcNow),
       };
 
       DispatchToUi(update);

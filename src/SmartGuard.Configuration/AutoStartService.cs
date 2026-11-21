@@ -1,10 +1,48 @@
 using System.Diagnostics;
+using System.Xml.Linq;
 
 namespace SmartGuard.Configuration;
 
 public static class AutoStartService
 {
+  private const int SchTasksTimeoutMs = 15_000;
+
   public static IReadOnlyList<string> ScheduledTaskNames => ScheduledTaskRegistrar.TaskNames;
+
+  internal static bool TryParseTaskEnabledFromXml(string xml, out bool enabled)
+  {
+    enabled = false;
+    if (string.IsNullOrWhiteSpace(xml))
+      return false;
+
+    try
+    {
+      var doc = XDocument.Parse(xml);
+      var settings = doc.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Settings");
+      if (settings is null)
+        return false;
+
+      var enabledElement = settings.Elements().FirstOrDefault(e => e.Name.LocalName == "Enabled");
+      if (enabledElement is null)
+      {
+        // Per Windows Task Scheduler XML schema, Settings/Enabled defaults to true when omitted.
+        enabled = true;
+        return true;
+      }
+
+      if (bool.TryParse(enabledElement.Value.Trim(), out var parsed))
+      {
+        enabled = parsed;
+        return true;
+      }
+
+      return false;
+    }
+    catch
+    {
+      return false;
+    }
+  }
 
   public static bool NeedsUpdate(bool enabled, bool? previousEnabled)
   {
@@ -16,9 +54,7 @@ public static class AutoStartService
   {
     foreach (var name in ScheduledTaskNames)
     {
-      if (!TryGetTaskState(name, out var state))
-        return false;
-      if (string.Equals(state, "Disabled", StringComparison.OrdinalIgnoreCase))
+      if (!TryGetTaskEnabled(name, out var isEnabled) || !isEnabled)
         return false;
     }
 
@@ -29,17 +65,12 @@ public static class AutoStartService
   {
     foreach (var name in ScheduledTaskNames)
     {
-      if (TryGetTaskState(name, out var state))
+      if (TryGetTaskEnabled(name, out var isEnabled))
       {
-        if (enabled)
-        {
-          if (string.Equals(state, "Disabled", StringComparison.OrdinalIgnoreCase))
-            RunSchTasks($"/Change /TN \"{name}\" /ENABLE");
-        }
-        else if (!string.Equals(state, "Disabled", StringComparison.OrdinalIgnoreCase))
-        {
+        if (enabled && !isEnabled)
+          RunSchTasks($"/Change /TN \"{name}\" /ENABLE");
+        else if (!enabled && isEnabled)
           RunSchTasks($"/Change /TN \"{name}\" /DISABLE");
-        }
 
         continue;
       }
@@ -49,33 +80,29 @@ public static class AutoStartService
     }
   }
 
-  private static bool TryGetTaskState(string taskName, out string? state)
+  private static bool TryGetTaskEnabled(string taskName, out bool enabled)
   {
-    state = null;
+    enabled = false;
     try
     {
       using var process = Process.Start(new ProcessStartInfo
       {
         FileName = "schtasks.exe",
-        Arguments = $"/Query /TN \"{taskName}\" /FO LIST",
+        Arguments = $"/Query /TN \"{taskName}\" /XML",
         UseShellExecute = false,
         RedirectStandardOutput = true,
         CreateNoWindow = true,
       });
       if (process is null) return false;
-      var output = process.StandardOutput.ReadToEnd();
-      process.WaitForExit();
-      if (process.ExitCode != 0) return false;
-      foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+      var readTask = process.StandardOutput.ReadToEndAsync();
+      if (!process.WaitForExit(SchTasksTimeoutMs))
       {
-        if (line.StartsWith("Status:", StringComparison.OrdinalIgnoreCase))
-        {
-          state = line["Status:".Length..].Trim();
-          return true;
-        }
+        try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
+        return false;
       }
-
-      return false;
+      if (process.ExitCode != 0) return false;
+      var xml = readTask.Wait(1000) ? readTask.Result : string.Empty;
+      return TryParseTaskEnabledFromXml(xml, out enabled);
     }
     catch
     {
@@ -85,12 +112,16 @@ public static class AutoStartService
 
   private static void RunSchTasks(string arguments)
   {
-    Process.Start(new ProcessStartInfo
+    using var process = Process.Start(new ProcessStartInfo
     {
       FileName = "schtasks.exe",
       Arguments = arguments,
       UseShellExecute = false,
       CreateNoWindow = true,
-    })?.WaitForExit();
+    });
+    if (process is not null && !process.WaitForExit(SchTasksTimeoutMs))
+    {
+      try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
+    }
   }
 }

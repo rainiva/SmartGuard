@@ -8,6 +8,7 @@ public sealed class IdleTracker
   private uint _previousApiIdle;
   private bool _seeded;
   private bool _resumeResetPending;
+  private bool _awaitingPostResumeActivity;
 
   public IdleTracker(TimeProvider? timeProvider = null)
   {
@@ -22,19 +23,56 @@ public sealed class IdleTracker
 
     if (!_seeded)
     {
-      _effectiveIdleSeconds = _resumeResetPending ? 0u : apiIdle;
+      if (_resumeResetPending)
+      {
+        _effectiveIdleSeconds = 0u;
+        _resumeResetPending = false;
+        _awaitingPostResumeActivity = true;
+      }
+      else
+      {
+        _effectiveIdleSeconds = apiIdle;
+        _awaitingPostResumeActivity = false;
+      }
+      _seeded = true;
+    }
+    else
+    {
+      var elapsed = ToWholeSeconds(_timeProvider.GetElapsedTime(_lastSampleTimestamp, now));
+      if (IsUserActivity(apiIdle, _previousApiIdle))
+      {
+        _awaitingPostResumeActivity = false;
+        _effectiveIdleSeconds = apiIdle;
+      }
+      else
+      {
+        var monotonic = SaturatingAdd(_effectiveIdleSeconds, elapsed);
+        _effectiveIdleSeconds = _awaitingPostResumeActivity
+          ? monotonic
+          : Math.Max(apiIdle, monotonic);
+      }
+    }
+
+    _previousApiIdle = apiIdle;
+    _lastSampleTimestamp = now;
+    return _effectiveIdleSeconds;
+  }
+
+  public uint SampleUnavailable()
+  {
+    var now = _timeProvider.GetTimestamp();
+    if (!_seeded)
+    {
+      _effectiveIdleSeconds = 0u;
       _resumeResetPending = false;
       _seeded = true;
     }
     else
     {
       var elapsed = ToWholeSeconds(_timeProvider.GetElapsedTime(_lastSampleTimestamp, now));
-      _effectiveIdleSeconds = IsUserActivity(apiIdle, _previousApiIdle)
-        ? apiIdle
-        : Math.Max(apiIdle, SaturatingAdd(_effectiveIdleSeconds, elapsed));
+      _effectiveIdleSeconds = SaturatingAdd(_effectiveIdleSeconds, elapsed);
     }
 
-    _previousApiIdle = apiIdle;
     _lastSampleTimestamp = now;
     return _effectiveIdleSeconds;
   }
@@ -43,6 +81,7 @@ public sealed class IdleTracker
   {
     _seeded = false;
     _resumeResetPending = true;
+    _awaitingPostResumeActivity = true;
   }
 
   public static bool IsUserActivity(uint apiIdle, uint previousApiIdle)

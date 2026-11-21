@@ -23,7 +23,8 @@ public static class GuardianRecovery
     try
     {
       using var process = Process.GetProcessById(enginePid);
-      return process.ProcessName.Equals("SmartGuard.Engine", StringComparison.OrdinalIgnoreCase);
+      return !process.HasExited
+        && process.ProcessName.Equals("SmartGuard.Engine", StringComparison.OrdinalIgnoreCase);
     }
     catch
     {
