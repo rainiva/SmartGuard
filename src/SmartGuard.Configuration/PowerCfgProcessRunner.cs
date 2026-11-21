@@ -146,8 +146,7 @@ internal static class PowerCfgProcessRunner
   // or faulted reader can never prove it.
   internal static string JudgeCleanup(bool killSucceeded, Process proc, Task<PipeReadOutcome> stdout, Task<PipeReadOutcome> stderr)
   {
-    if (!killSucceeded) return "kill-failed";
-    if (!proc.HasExited) return "not-exited";
+    if (!proc.HasExited) return killSucceeded ? "not-exited" : "kill-failed";
     if (stdout.IsFaulted || stdout.IsCanceled || stderr.IsFaulted || stderr.IsCanceled) return "reader-failed";
     return stdout.IsCompletedSuccessfully && stderr.IsCompletedSuccessfully && stdout.Result.ReachedEof && stderr.Result.ReachedEof
       ? "confirmed" : "pipes-open";
@@ -166,7 +165,11 @@ internal static class PowerCfgProcessRunner
       if (!proc.HasExited) proc.Kill(entireProcessTree: true);
       return true;
     }
-    catch { return false; }
+    catch
+    {
+      try { return proc.HasExited; }
+      catch { return false; }
+    }
   }
 
   private static Task<PipeReadOutcome> StartReader(StreamReader reader, TaskCompletionSource<string> failure, CancellationToken token)

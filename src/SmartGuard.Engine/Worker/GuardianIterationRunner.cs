@@ -56,9 +56,38 @@ internal sealed partial class GuardianIterationRunner(
   private readonly GuardObservationTracker _observations = observationTracker ?? new();
   private readonly DateTime _monotonicEpochUtc = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
   private readonly long _monotonicEpochTimestamp = (timeProvider ?? TimeProvider.System).GetTimestamp();
+  private long? _lastStatusPublishFailureAt;
 
   private DateTime MonotonicNow(TimeProvider time)
     => _monotonicEpochUtc + time.GetElapsedTime(_monotonicEpochTimestamp);
+
+  private void TryPublishStatus(GuardConfig? config, StatusPayload payload, TimeProvider time)
+  {
+    try
+    {
+      publisher.Publish(payload);
+      _lastStatusPublishFailureAt = null;
+    }
+    catch (Exception ex)
+    {
+      // 状态文件是观测投影，写盘抖动必须局部收敛，不得穿透主循环重置观察期或触发异常风暴清空基线。
+      var now = time.GetTimestamp();
+      if (_lastStatusPublishFailureAt is null
+          || time.GetElapsedTime(_lastStatusPublishFailureAt.Value, now) >= TimeSpan.FromMinutes(5))
+      {
+        _lastStatusPublishFailureAt = now;
+        try
+        {
+          writeLog(config, LogLevel.Warn, $"状态文件发布失败：{ex.GetType().Name}",
+            EventNameRegistry.IterationError, null, null);
+        }
+        catch
+        {
+          // 告警日志写入失败不得反向中断守护轮次。
+        }
+      }
+    }
+  }
 
   public async Task RunAsync(
     GuardianLoopIterationState state,
@@ -101,8 +130,8 @@ internal sealed partial class GuardianIterationRunner(
       var observedAt = time.GetUtcNow();
       ObserveUnavailable(configRead, current, GuardStatusCodes.Reasons.ConfigUnavailable, observedAt);
       var brightnessDuringDegrade = ReadBrightness(cancellationToken);
-      publisher.Publish(CreateDegradedObservationPayload(
-        state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, brightnessDuringDegrade));
+      TryPublishStatus(null, CreateDegradedObservationPayload(
+        state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, brightnessDuringDegrade), time);
       return;
     }
 
@@ -113,8 +142,8 @@ internal sealed partial class GuardianIterationRunner(
       state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
       ObserveUnavailable(configRead, current, GuardStatusCodes.Reasons.ProbeFailed, time.GetUtcNow());
       // 探测失败同样必须发布状态：否则 UI 停留在上一轮原因，无法解释守护暂停纠偏。
-      publisher.Publish(CreateProbeFailedObservationPayload(
-        state, configOpt!, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright: ReadBrightness(cancellationToken)));
+      TryPublishStatus(configOpt, CreateProbeFailedObservationPayload(
+        state, configOpt!, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright: ReadBrightness(cancellationToken)), time);
       return;
     }
 
@@ -154,8 +183,8 @@ internal sealed partial class GuardianIterationRunner(
         state.LastForegroundAdmitted = false;
         state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
         ObserveUnavailable(latest, current, GuardStatusCodes.Reasons.ConfigUnavailable, time.GetUtcNow());
-        publisher.Publish(CreateDegradedObservationPayload(
-          state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright));
+        TryPublishStatus(null, CreateDegradedObservationPayload(
+          state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright), time);
         return;
       }
       config = latest.Config;
@@ -340,7 +369,7 @@ internal sealed partial class GuardianIterationRunner(
       planSwitched ? "verified" : planApplyFailed ? "failed" :
       PolicyMutationAllowed() && expected is not null && current == expected ? "already-satisfied" : "not-attempted", publishUtc);
 
-    publisher.Publish(new StatusPayload
+    TryPublishStatus(config, new StatusPayload
     {
       timestamp = publishUtc.ToString("O"),
       currentPlan = ResolvePlanName(current, config, planCatalog, activePlanInfo),
@@ -359,7 +388,7 @@ internal sealed partial class GuardianIterationRunner(
       guardReason = guardReason,
       foregroundEventsAvailable = ResolveForegroundEventsAvailability(config),
       guardHealth = _liveness.Current,
-    });
+    }, time);
   }
 
   private int SampleIdleSeconds()

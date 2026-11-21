@@ -63,6 +63,25 @@ public class EngineLifecycleTests
     tryRun.Should().MatchRegex(@"WaitForExit\s*\(\s*\d+\s*\)");
   }
 
+  [Fact]
+  public void EndAndDisableScheduledTasks_disables_before_ending_and_never_passes_invalid_force_flag_to_schtasks_end()
+  {
+    var source = ReadEngineLifecycleSource();
+    var start = source.IndexOf("public static void EndAndDisableScheduledTasks", StringComparison.Ordinal);
+    var end = source.IndexOf("public static void StopProcesses", StringComparison.Ordinal);
+    start.Should().BeGreaterThan(-1);
+    end.Should().BeGreaterThan(start);
+
+    var method = source[start..end];
+    method.Should().NotContain("/F", "schtasks /End 不接受 /F 参数，传 /F 会导致命令 100% 返回错误码 1");
+
+    var disableIndex = method.IndexOf("/Disable", StringComparison.Ordinal);
+    var endIndex = method.IndexOf("/End", StringComparison.Ordinal);
+    disableIndex.Should().BeGreaterThan(-1);
+    endIndex.Should().BeGreaterThan(-1);
+    disableIndex.Should().BeLessThan(endIndex, "应先 /Disable 防止 RestartOnFailure 竞态拉起，再 /End 结束任务");
+  }
+
   private static string ReadEngineLifecycleSource()
   {
     var root = Path.GetFullPath(AppContext.BaseDirectory);

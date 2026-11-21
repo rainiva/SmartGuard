@@ -247,6 +247,28 @@ public class StatusPublisherTests : IDisposable
             "the light path clones the last guard payload and must not drop guardHealth");
     }
 
+    [Fact]
+    public void Failed_publish_does_not_poison_latest_guard_payload_for_subsequent_log_health_publish()
+    {
+        var publisher = new StatusPublisher(_statusPath);
+        var plan = Guid.NewGuid().ToString();
+        publisher.Publish(CreatePayload(10, 90, plan));
+
+        // 锁定正式文件使第二次 Publish(battery=50) 失败
+        using (var held = new FileStream(_statusPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var failing = () => publisher.Publish(CreatePayload(10, 50, plan));
+            failing.Should().Throw<Exception>();
+        }
+
+        // 解锁后轻路径只更新 logHealth：不得把未成功提交的 battery=50 顺带落盘
+        publisher.PublishLogHealth(new LogHealthStatus(LogHealthCodes.Degraded, DateTimeOffset.UtcNow, 1, 1, 0, 0, 0, 0));
+        var read = SmartGuard.Configuration.StatusJsonReader.TryRead(_statusPath);
+        read.Should().NotBeNull();
+        read!.batteryPercent.Should().Be(90, "写失败的观测快照不得污染 _latestGuardPayload");
+        read.logHealth!.Code.Should().Be(LogHealthCodes.Degraded);
+    }
+
     private static StatusPayload CreatePayload(int idleSeconds, int batteryPercent, string planGuid)
     {
         return new StatusPayload

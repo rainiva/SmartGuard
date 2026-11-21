@@ -221,4 +221,41 @@ public class PowerCfgProcessRunnerTests
             if (pending is not null) SpinWait.SpinUntil(() => pending.TryConfirm(), TimeSpan.FromSeconds(5));
         }
     }
+
+    [Fact]
+    public void JudgeCleanup_confirms_exited_process_with_eof_pipes_even_when_kill_raced_with_exit()
+    {
+        using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c exit 0")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        })!;
+        proc.WaitForExit(5000).Should().BeTrue();
+        var eof = Task.FromResult(new PipeReadOutcome("", true));
+
+        PowerCfgProcessRunner.JudgeCleanup(killSucceeded: false, proc, eof, eof)
+            .Should().Be("confirmed", "子进程已确认退出且双管道到达 EOF 时，先前的 Kill 竞态异常不得误判为 kill-failed");
+    }
+
+    [Fact]
+    public void UnconfirmedChild_with_exited_process_and_faulted_reader_stays_unconfirmed_and_releases_handles()
+    {
+        var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c exit 0")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        })!;
+        proc.WaitForExit(5000).Should().BeTrue();
+        var readerCts = new CancellationTokenSource();
+        var faulted = Task.FromException<PipeReadOutcome>(new IOException("pipe broken"));
+        var eof = Task.FromResult(new PipeReadOutcome("", true));
+        var child = UnconfirmedChild.FromProcess(proc, faulted, eof, readerCts, "reader-failed");
+
+        child.TryConfirm().Should().BeFalse("PWR-INV-CLEANUP-REOPEN: 故障读取永久不可证实重开");
+        child.Evidence.Should().Be("reader-failed");
+
+        // 确认进程与 CTS 已在进入不可逆终态时释放，不再永久泄漏内核句柄
+        Action accessDisposedCts = () => _ = readerCts.Token;
+        accessDisposedCts.Should().Throw<ObjectDisposedException>("进入不可逆 reader-failed 终态后应释放已退出进程与 CTS 句柄");
+    }
 }

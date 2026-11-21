@@ -207,4 +207,66 @@ public class Phase4LongRunReliabilityTests : IDisposable
   {
     public void Dispose() { }
   }
+
+  [Fact]
+  public async Task Runner_isolates_status_publish_failure_without_throwing_or_dropping_baseline()
+  {
+    var blockedStatusPath = Path.Combine(_tempDir, "blocked-status.json");
+    Directory.CreateDirectory(blockedStatusPath); // 制造持久不可写的 status.json 路径
+    var clock = new ManualTimeProvider();
+    var config = GuardConfig.CreateDefault(_tempDir);
+    config.ForegroundRestrictionEnabled = false;
+    var planGuid = config.ActivePlanGuid;
+    var logs = new List<(LogLevel Level, string EventName, string Message)>();
+    var state = new GuardianLoopIterationState
+    {
+      PlanCatalog = new Dictionary<Guid, string> { [planGuid] = "高性能" },
+      LastKnownGuid = planGuid,
+    };
+
+    var runner = new GuardianIterationRunner(
+      new IdleTracker(clock),
+      new BrightnessService(),
+      new StatusPublisher(blockedStatusPath, clock),
+      () => GuardConfigReadResult.FromConfig(config),
+      (_, level, msg, evt, _, _) => { logs.Add((level, evt, msg)); return GuardianLogWriteResult.AcceptedByPipeline; },
+      _ => { },
+      () => true,
+      new HeartbeatSchedule(clock),
+      readIdleSeconds: () => 0,
+      readBatteryInfo: _ => (95, true),
+      readCurrentPlan: () => new PowerPlanProbeResult(true, new PowerSchemeInfo(planGuid, "高性能"), PowerPlanFailureKind.None, string.Empty),
+      readBrightness: () => 50,
+      timeProvider: clock);
+
+    // 连续两轮发布均失败：不得向主循环抛异常，且限频仅记一次 Warn，基线保留
+    Func<Task> run1 = () => runner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+    await run1.Should().NotThrowAsync("状态文件写失败必须局部隔离，不能穿透主循环触发异常风暴");
+    clock.Advance(TimeSpan.FromSeconds(15));
+    Func<Task> run2 = () => runner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+    await run2.Should().NotThrowAsync();
+
+    state.LastKnownGuid.Should().Be(planGuid);
+    logs.Count(l => l.EventName == EventNameRegistry.IterationError && l.Message.Contains("状态文件发布失败"))
+      .Should().Be(1, "状态发布失败日志应按 5 分钟窗口限频，避免每轮刷屏");
+  }
+
+  [Fact]
+  public void Coordinator_NoteCycleFailure_clamps_extreme_interval_without_overflow()
+  {
+    var clock = new ManualTimeProvider();
+    var state = new GuardianLoopIterationState();
+    using var wake = new SemaphoreSlim(0, int.MaxValue);
+    var coordinator = new GuardianCycleCoordinator(
+      () => GuardConfigReadResult.Unavailable,
+      () => ForegroundObservation.Unknown,
+      state,
+      wake,
+      (_, _) => Task.CompletedTask,
+      clock);
+
+    Action act = () => coordinator.NoteCycleFailure(int.MaxValue);
+    act.Should().NotThrow("极端轮询间隔不得在计算下次截止时间时引发算术溢出");
+    coordinator.ComputeWaitDelay().Should().BeLessThanOrEqualTo(TimeSpan.FromHours(1));
+  }
 }

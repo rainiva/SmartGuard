@@ -4,6 +4,7 @@ public static class GuardConfigValidator
 {
   public const int MaxForegroundProgramPaths = 128;
   public const int MaxForegroundProgramPathLength = 32767;
+  public const int MaxCheckIntervalSec = 3600;
 
   private const string ExeSuffix = ".exe";
   private static readonly char[] ForbiddenPathChars = ['*', '?'];
@@ -19,6 +20,8 @@ public static class GuardConfigValidator
       errors.Add("低电量百分比须在 0~100");
     if (config.CheckIntervalSec < 5)
       errors.Add("轮询间隔至少 5 秒");
+    else if (config.CheckIntervalSec > MaxCheckIntervalSec)
+      errors.Add($"轮询间隔不能超过 {MaxCheckIntervalSec} 秒");
     if (config.BrightnessRestoreMs < 0)
       errors.Add("亮度恢复延迟不能为负");
     if (config.HeartbeatIntervalMin < 0)

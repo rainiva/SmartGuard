@@ -208,6 +208,9 @@ public sealed partial class GuardianLoop
   private void WaitForWake(TimeSpan delay, CancellationToken cancellationToken)
   {
     if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+    // SemaphoreSlim.Wait 拒绝超过 int.MaxValue 毫秒（约 24.85 天）的延迟；钳制上限防止极端配置击穿主循环。
+    var maxWait = TimeSpan.FromDays(1);
+    if (delay > maxWait) delay = maxWait;
     if (!_wakeSignal.Wait(delay, cancellationToken)) return;
     // Wake causes remain in their own bounded flags when a burst is coalesced.
     while (_wakeSignal.Wait(0, cancellationToken)) { }

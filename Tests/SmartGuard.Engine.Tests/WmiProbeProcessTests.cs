@@ -443,6 +443,24 @@ public class WmiProbeProcessTests
     Assert.Equal(0, events[3].SuppressedCount);
   }
 
+  [Fact]
+  public void Synchronous_executor_throw_before_spawning_does_not_permanently_lock_probe()
+  {
+    var clock = new Clock();
+    var calls = 0;
+    var probe = new WmiProbeProcess((_, _, _, _) =>
+    {
+      if (++calls == 1)
+        throw new InvalidOperationException("pre-spawn failure");
+      return Task.FromResult(Reply("SGWMI1|battery|80|ac"));
+    }, clock);
+
+    Assert.Equal(-1, probe.ReadBrightness());
+    Assert.False(probe.HasPendingCleanupForTests, "尚未启动子进程前的异常不应留下永久不可证实的 _pending");
+    Assert.NotNull(probe.ReadBattery());
+    Assert.Equal(2, calls);
+  }
+
   private sealed class Clock : TimeProvider
   {
     private long _ticks;

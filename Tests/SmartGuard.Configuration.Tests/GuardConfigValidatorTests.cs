@@ -50,4 +50,20 @@ public class GuardConfigValidatorTests
     GuardConfigValidator.Validate(config)
       .Should().Contain("心跳间隔不能为负");
   }
+
+  [Fact]
+  public void Validate_rejects_check_interval_above_maximum()
+  {
+    var config = new GuardConfig
+    {
+      BalancedThresholdSec = 300,
+      PowerSaverThresholdSec = 900,
+      LowBatteryPercent = 30,
+      CheckIntervalSec = 3601,
+      BrightnessRestoreMs = 300,
+    };
+
+    GuardConfigValidator.Validate(config)
+      .Should().Contain(e => e.Contains("轮询间隔") && e.Contains("3600"));
+  }
 }

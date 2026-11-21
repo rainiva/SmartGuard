@@ -8,8 +8,8 @@ public static class EngineLifecycle
   {
     foreach (var taskName in ScheduledTaskRegistrar.TaskNames)
     {
-      TryRunSchtasks($"/End /TN \"{taskName}\" /F");
       TryRunSchtasks($"/Change /TN \"{taskName}\" /Disable");
+      TryRunSchtasks($"/End /TN \"{taskName}\"");
     }
   }
 

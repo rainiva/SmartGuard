@@ -65,6 +65,7 @@ internal sealed class WmiProbeProcess
     if (token.IsCancellationRequested) return null;
     if (!TryAcquire(operation)) return null;
     var started = System.Diagnostics.Stopwatch.GetTimestamp();
+    var childMayBeRunning = false;
     try
     {
       if (token.IsCancellationRequested) return null;
@@ -74,6 +75,7 @@ internal sealed class WmiProbeProcess
         : Environment.ProcessPath ?? string.Empty;
       var arguments = "--wmi-probe " + operation + (level is { } value ? " " + value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "");
       var pending = _execute(executable, arguments, Budget, token);
+      childMayBeRunning = true;
       PowerCfgCommandResult result;
       try
       {
@@ -112,6 +114,8 @@ internal sealed class WmiProbeProcess
           Fail(operation, "cancelled", elapsed, false, null, "executor-pending", UnconfirmedChild.FromExecution(pending));
         return null;
       }
+      if (result.TerminationConfirmed)
+        childMayBeRunning = false;
       if (token.IsCancellationRequested)
       {
         Fail(operation, "cancelled", result.ElapsedMilliseconds, result.TerminationConfirmed, result.ExitCode,
@@ -141,10 +145,17 @@ internal sealed class WmiProbeProcess
       Publish(recovery);
       return fields;
     }
-    // An unexpected thrown executor result has no cleanup certificate. Closing
-    // spawning is safer than assuming cancellation killed a potentially live child.
-    catch (OperationCanceledException) { Fail(operation, "cancelled", 0, false, null, "unprovable"); return null; }
-    catch { Fail(operation, "io-failed", 0, false, null, "unprovable"); return null; }
+    // Only mark cleanup unprovable when an execution task was already created and not yet proven terminated.
+    catch (OperationCanceledException)
+    {
+      Fail(operation, "cancelled", 0, !childMayBeRunning, null, childMayBeRunning ? "unprovable" : "not-started");
+      return null;
+    }
+    catch
+    {
+      Fail(operation, "io-failed", 0, !childMayBeRunning, null, childMayBeRunning ? "unprovable" : "not-started");
+      return null;
+    }
     finally { lock (_sync) _busy = false; }
   }
 

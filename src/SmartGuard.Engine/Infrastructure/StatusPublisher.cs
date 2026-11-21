@@ -38,21 +38,26 @@ public sealed class StatusPublisher
   public void Publish(StatusPayload payload)
   {
     ArgumentNullException.ThrowIfNull(payload);
-    _currentLogHealth = payload.logHealth ?? _currentLogHealth;
+    var effectiveLogHealth = payload.logHealth ?? _currentLogHealth;
     var snapshot = Clone(payload);
-    snapshot.logHealth = _currentLogHealth;
-    _latestGuardPayload = snapshot;
+    snapshot.logHealth = effectiveLogHealth;
     PublishCore(snapshot, isGuardObservation: true);
+    _currentLogHealth = effectiveLogHealth;
+    _latestGuardPayload = snapshot;
   }
 
   /// <summary>轻路径只更新健康自身时间，保留最后真实守护观测，不伪造守护新鲜度。</summary>
   public void PublishLogHealth(LogHealthStatus health)
   {
-    _currentLogHealth = health;
-    if (_latestGuardPayload is null) return;
+    if (_latestGuardPayload is null)
+    {
+      _currentLogHealth = health;
+      return;
+    }
     var snapshot = Clone(_latestGuardPayload);
     snapshot.logHealth = health;
     PublishCore(snapshot, isGuardObservation: false);
+    _currentLogHealth = health;
   }
 
   private void PublishCore(StatusPayload payload, bool isGuardObservation)
@@ -85,7 +90,7 @@ public sealed class StatusPublisher
     var backup = SmartGuardPaths.StatusBackupForFile(_statusPath);
     var json = JsonSerializer.Serialize(payload, JsonOptions);
     var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-    int[] retryDelaysMs = [15, 30];
+    int[] retryDelaysMs = [15, 30, 60, 120];
 
     for (var attempt = 0; ; attempt++)
     {

@@ -106,7 +106,9 @@ internal sealed class GuardianCycleCoordinator
       || directive.AbsorbCurrentPlanAsBaseline
       || directive.ForcePowerRefresh;
 
-    if (powerWake || lifecycleRequiresFull || now >= _nextPeriodicDeadline || IsFullEvaluationDue(now)
+    if (powerWake || lifecycleRequiresFull
+        || _time.GetElapsedTime(_nextPeriodicDeadline, now) >= TimeSpan.Zero
+        || IsFullEvaluationDue(now)
         || _state.ForegroundObservationRemaining(_time) is { } observationRemaining && observationRemaining <= TimeSpan.Zero
           && ElapsedSince(_lastFullEvaluation, now) >= _fullEvaluationFloor.Ticks)
     {
@@ -274,5 +276,5 @@ internal sealed class GuardianCycleCoordinator
     => since is long start ? _time.GetElapsedTime(start, now).Ticks : TimeSpan.MaxValue.Ticks;
 
   private long NextPeriodicDeadline(long now, int intervalSeconds)
-    => checked(now + (long)Math.Max(1, intervalSeconds) * _time.TimestampFrequency);
+    => unchecked(now + (long)Math.Clamp(intervalSeconds, 1, GuardConfigValidator.MaxCheckIntervalSec) * _time.TimestampFrequency);
 }
