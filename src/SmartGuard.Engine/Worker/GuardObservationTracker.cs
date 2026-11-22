@@ -91,8 +91,11 @@ internal sealed class GuardObservationTracker
     if (_hasReportedRules && _reportedRuleFingerprint == read.RuleFingerprint && !_configurationUnavailable) return;
     if (!_hasPendingRules || _pendingRuleFingerprint != read.RuleFingerprint)
     { _hasPendingRules = true; _pendingRuleFingerprint = read.RuleFingerprint; _rulesAt = at; }
-    var message = (_configurationUnavailable ? "配置读取恢复；" : string.Empty)
-      + $"程序规则已生效：{(config.ForegroundRestrictionEnabled ? "仅在名单程序位于前台时自动调整" : "按使用情况自动调整，不限制程序")}。名单 {config.ForegroundProgramPaths?.Count ?? 0} 项，退出观察时间 {config.ForegroundObservationSec} 秒。";
+    var prefix = _configurationUnavailable ? "配置读取已恢复，" : string.Empty;
+    var count = config.ForegroundProgramPaths?.Count ?? 0;
+    var message = prefix + (config.ForegroundRestrictionEnabled
+      ? $"规则已生效：仅在名单程序前台时自动调整（{count} 个程序，退出观察 {config.ForegroundObservationSec} 秒）"
+      : $"规则已生效：不限程序，按使用情况自动调整（退出观察 {config.ForegroundObservationSec} 秒）");
     if (Acknowledged(write(config, LogLevel.Info, message, EventNameRegistry.ConfigReloaded, null, _rulesAt)))
     {
       _hasReportedRules = true;
@@ -117,17 +120,17 @@ internal sealed class GuardObservationTracker
       if (admission.ObservationSeconds is int seconds) props["observationSeconds"] = JsonSerializer.SerializeToElement(seconds);
       var message = admission.ObservationPhase switch
       {
-        "observing" => $"{FriendlyProgram(admission.Name)}已切换至后台，进入观察窗口期（{admission.ObservationSeconds}秒）。期间不自动调整电源计划。",
-        "returned" => $"已返回{FriendlyProgram(admission.Name)}，恢复自动检测。",
-        "expired" => "观察时间已结束，当前未使用名单中的程序。保留当前电源计划，不再自动调整。",
+        "observing" => $"“{FriendlyProgram(admission.Name)}”已切至后台，进入 {admission.ObservationSeconds} 秒退出观察期，期间暂不调整",
+        "returned" => $"已切回“{FriendlyProgram(admission.Name)}”，恢复自动守护",
+        "expired" => "退出观察期已结束，当前未使用名单程序，暂不调整",
         _ => admission.Index is int matched
-        ? $"正在使用{FriendlyProgram(admission.Name)}，已匹配第{matched + 1}条程序规则。将按使用情况自动调整电源计划。"
+        ? $"检测到前台程序“{FriendlyProgram(admission.Name)}”（规则 #{matched + 1}），开始自动守护"
         : admission.Reason switch
         {
-          GuardDecisionReason.ForegroundIdentityUnknown => "暂时无法识别当前程序，保留当前电源计划，等待下次检测。",
-          GuardDecisionReason.ForegroundListEmpty => "程序名单为空，请先添加程序。当前不会自动调整电源计划。",
-          GuardDecisionReason.ForegroundProgramPathsInvalid => "程序名单配置有误，请检查程序路径。当前不会自动调整电源计划。",
-          _ => "当前未使用名单中的程序，保留当前电源计划，不自动调整。",
+          GuardDecisionReason.ForegroundIdentityUnknown => "暂未识别当前前台程序，等待下次检测",
+          GuardDecisionReason.ForegroundListEmpty => "程序名单为空，暂不自动调整",
+          GuardDecisionReason.ForegroundProgramPathsInvalid => "程序名单配置有误，请检查路径，暂不自动调整",
+          _ => "当前未使用名单程序，暂不调整",
         },
       };
       var result = write(config, admission.Reason == GuardDecisionReason.ForegroundIdentityUnknown ? LogLevel.Warn : LogLevel.Info,
@@ -164,27 +167,33 @@ internal sealed class GuardObservationTracker
 
   private static string Describe(Execution value)
   {
-    var state = value.Reason switch
+    return value.Reason switch
     {
-      GuardStatusCodes.Reasons.ConfigUnavailable => "无法读取设置：" + FailureLabel(value.FailureKind) + "；暂不自动调整电源计划",
-      GuardStatusCodes.Reasons.ProbeFailed => "无法读取当前电源计划；本次不切换",
-      GuardStatusCodes.Reasons.Paused => "守护已暂停；保留当前计划",
-      GuardStatusCodes.Reasons.ManualActive => "正在使用手动选择的高性能计划",
-      GuardStatusCodes.Reasons.ForegroundIdentityUnknown => "暂时无法识别当前程序；保留当前计划",
-      GuardStatusCodes.Reasons.ForegroundListEmpty => "尚未添加名单程序；保留当前计划",
-      GuardStatusCodes.Reasons.ForegroundProgramPathsInvalid => "程序名单配置有误；保留当前计划",
-      GuardStatusCodes.Reasons.WaitingForListedProgram => "当前未使用名单中的程序；保留当前计划",
-      GuardStatusCodes.Reasons.ForegroundObservation => "正在观察程序切换；保留当前电源计划",
-      GuardStatusCodes.Reasons.BlockedByLifecycle => "电脑正在休眠或恢复；暂不自动调整电源计划",
-      _ => "自动守护",
-    };
-    return value.Action switch
-    {
-      "already-satisfied" => state + "；当前计划符合设置，无需切换。",
-      "verified" => state + "；电源计划已切换，并已确认生效。",
-      "failed" => state + "；未能确认电源计划切换成功。",
-      "unknown" => state + "；暂时无法确认操作结果。",
-      _ => state + "；本次没有切换电源计划。",
+      GuardStatusCodes.Reasons.ConfigUnavailable => $"无法读取配置（{FailureLabel(value.FailureKind)}），暂不调整计划",
+      GuardStatusCodes.Reasons.ProbeFailed => "无法读取当前电源计划，本次不切换",
+      GuardStatusCodes.Reasons.Paused => "守护已暂停，保持当前计划",
+      GuardStatusCodes.Reasons.ForegroundIdentityUnknown => "暂未识别当前程序，保持当前计划",
+      GuardStatusCodes.Reasons.ForegroundListEmpty => "程序名单为空，保持当前计划",
+      GuardStatusCodes.Reasons.ForegroundProgramPathsInvalid => "程序名单配置有误，保持当前计划",
+      GuardStatusCodes.Reasons.WaitingForListedProgram => "未使用名单程序，保持当前计划",
+      GuardStatusCodes.Reasons.ForegroundObservation => "程序退出观察中，保持当前计划",
+      GuardStatusCodes.Reasons.BlockedByLifecycle => "系统休眠或恢复中，暂不调整计划",
+      GuardStatusCodes.Reasons.ManualActive => value.Action switch
+      {
+        "already-satisfied" => "手动高性能生效中，当前计划符合设置",
+        "verified" => "已按手动高性能切换电源计划并确认生效",
+        "failed" => "手动高性能模式未能确认电源计划切换成功",
+        "unknown" => "手动高性能模式暂时无法确认切换结果",
+        _ => "手动高性能生效中，保持当前计划",
+      },
+      _ => value.Action switch
+      {
+        "already-satisfied" => "自动守护中，当前计划符合设置，无需切换",
+        "verified" => "自动守护已切换电源计划并确认生效",
+        "failed" => "自动守护未能确认电源计划切换成功",
+        "unknown" => "自动守护暂时无法确认切换结果",
+        _ => "自动守护中，保持当前计划",
+      },
     };
   }
 

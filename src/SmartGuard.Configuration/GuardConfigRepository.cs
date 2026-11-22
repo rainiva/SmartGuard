@@ -206,7 +206,7 @@ public sealed class GuardConfigRepository
 
   /// <summary>Best-effort failure evidence; never masks the original save exception.</summary>
   public void AppendMutationFailureLog(string root, string? fallbackLogPath = null)
-    => AppendMutationLog("配置未提交，变更未保存", root, fallbackLogPath,
+    => AppendMutationLog("保存配置失败，变更未生效", root, fallbackLogPath,
       LogSeverity.Warn, EventNameRegistry.ConfigMutationFailed);
 
   private void AppendMutationLog(string message, string root, string? fallbackLogPath,

@@ -126,30 +126,30 @@ public sealed partial class GuardianLoop
     {
       EnsureConfigExists();
       var config = LoadConfig();
-      WriteLog(config, LogLevel.Info, "SmartGuard Engine 启动", EventNameRegistry.AppStarted);
+      WriteLog(config, LogLevel.Info, "守护服务已启动", EventNameRegistry.AppStarted);
       // Before the guardian loop and before power notifications: no concurrent round exists yet.
       RunStartupInitialization(config);
 
       using var powerListener = PowerEventWakeListener.Create(HandlePowerEvent);
       var powerFailureReported = !powerListener.IsEnabled;
       if (!powerListener.IsEnabled)
-        WriteLog(config, LogLevel.Warn, $"电源事件监听不可用：{powerListener.FailureReason}，将仅按轮询间隔工作", EventNameRegistry.AppStarted);
+        WriteLog(config, LogLevel.Warn, $"电源事件监听不可用（{powerListener.FailureReason}），将改为定时轮询", EventNameRegistry.AppStarted);
 
       while (!cancellationToken.IsCancellationRequested)
       {
         if (!powerListener.IsEnabled && !powerFailureReported)
         {
           powerFailureReported = true;
-          WriteLog(null, LogLevel.Warn, $"电源事件监听已失效：{powerListener.FailureReason}", EventNameRegistry.AppStarted);
+          WriteLog(null, LogLevel.Warn, $"电源事件监听已失效（{powerListener.FailureReason}）", EventNameRegistry.AppStarted);
         }
         _deduplication.Reset();
         SyncForegroundSubscription();
         var directive = _powerLifecycle.TakeDirective();
         WriteLifecycleTransitions(null, directive.TransitionsToLog);
         if (directive.TransitionOverflowed)
-          WriteLog(null, LogLevel.Warn, "电源生命周期转换队列已溢出，已丢弃最旧信号", EventNameRegistry.PowerLifecycleSignalOverflow);
+          WriteLog(null, LogLevel.Warn, "电源事件通知队列溢出，已丢弃较早信号", EventNameRegistry.PowerLifecycleSignalOverflow);
         if (directive.RecoveryForced)
-          WriteLog(null, LogLevel.Warn, "未在 30 秒内观察到恢复信号，进入受控恢复稳定期", EventNameRegistry.PowerLifecycleRecoveryForced);
+          WriteLog(null, LogLevel.Warn, "休眠后 30 秒未收到恢复信号，已进入恢复稳定期", EventNameRegistry.PowerLifecycleRecoveryForced);
         if (directive.ResetIdleEpoch)
           _heartbeatSchedule.ResetAfterResume();
 
@@ -173,11 +173,11 @@ public sealed partial class GuardianLoop
       // AppStopping confirms intent only. Admission must precede freezing the
       // shutdown watermark; failure after that point stays in bounded memory.
       EnqueueLog(LogLevel.Info, EngineLogEvents.Create(LogLevel.Info,
-        EventNameRegistry.AppStopping, "SmartGuard Engine 正在停止"));
+        EventNameRegistry.AppStopping, "守护服务正在停止"));
       if (!await _logPipeline.StopAsync())
       {
         CrashRingBuffer.Instance.Add(LogJsonlFormatter.FormatLine(EngineLogEvents.Create(
-          LogLevel.Error, EventNameRegistry.IterationError, "日志关闭未确认完成，可能有记录未写入")));
+          LogLevel.Error, EventNameRegistry.IterationError, "日志服务关闭超时，可能有记录未写入")));
         CrashRingBuffer.Instance.FlushToSync(CrashRingBuffer.CrashRingLogFile);
       }
       TryPublishLogHealth();

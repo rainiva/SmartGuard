@@ -18,7 +18,7 @@ public sealed class GuardianFirstRunInitializerTests
     var run = WithInitializer(native, (initializer, cfg) => initializer.InitializeIfNeeded(cfg, ref supported).Should().BeTrue());
     supported.Should().BeTrue();
     run.MarkerWritten.Should().BeTrue();
-    run.Logs.Should().Contain("INIT: 三个电源计划的亮度设置项已对齐为 40%");
+    run.Logs.Should().Contain("已将三个电源计划的亮度设置对齐为 40%");
     native.Calls.Should().Contain(
       $"read-value {run.Config.BalancedPlanGuid:D} {PowerSchemeService.VideoSubgroupGuid:D} {PowerSchemeService.VideoNormalLevelGuid:D} Ac");
     Writes(native).Should().HaveCount(12);

@@ -26,7 +26,7 @@ public class ConfigMutationServiceTests
       var log = File.ReadAllText(SmartGuardPaths.DefaultLogFile(dir));
       log.Should().NotContain("ConfigMutationLogged");
       log.Should().Contain("ConfigMutationFailed");
-      log.Should().Contain("配置未提交，变更未保存");
+      log.Should().Contain("保存配置失败，变更未生效");
     }
     finally
     {
@@ -91,8 +91,8 @@ public class ConfigMutationServiceTests
       mutations.SetPaused(false, dir, SmartGuardPaths.StartupLogFile(dir));
 
       var log = File.ReadAllText(logPath);
-      log.Should().Contain("暂停守护选项已开启");
-      log.Should().Contain("暂停守护选项已关闭");
+      log.Should().Contain("已暂停守护（配置已保存）");
+      log.Should().Contain("已恢复守护（配置已保存）");
       File.Exists(SmartGuardPaths.StartupLogFile(dir)).Should().BeFalse(
         "pause/resume must land in the settings log page file, not startup.log");
     }

@@ -37,7 +37,7 @@ public sealed class ConfigMutationService(GuardConfigRepository repository)
     }
 
     if (pauseMsg is not null)
-      repository.AppendInfoLog(pauseMsg + "，已保存", root, fallbackLogPath);
+      repository.AppendInfoLog(pauseMsg + "（配置已保存）", root, fallbackLogPath);
   }
 
   public void SetManualHighPerformanceUntil(DateTime until)

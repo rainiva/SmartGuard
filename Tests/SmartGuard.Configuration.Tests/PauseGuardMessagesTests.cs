@@ -6,14 +6,14 @@ public class PauseGuardMessagesTests
   public void GetLogMessage_returns_pause_text_when_enabling_pause()
   {
     PauseGuardMessages.GetLogMessage(false, true)
-      .Should().Be("暂停守护选项已开启");
+      .Should().Be("已暂停守护");
   }
 
   [Fact]
   public void GetLogMessage_returns_resume_text_when_disabling_pause()
   {
     PauseGuardMessages.GetLogMessage(true, false)
-      .Should().Be("暂停守护选项已关闭");
+      .Should().Be("已恢复守护");
   }
 
   [Fact]

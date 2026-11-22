@@ -32,8 +32,11 @@ internal sealed partial class GuardianIterationRunner
       ["suppressedCount"] = JsonSerializer.SerializeToElement(_suppressedPlanProbeWarnings),
     };
     if (probe.Win32Error is int code) properties["win32Error"] = JsonSerializer.SerializeToElement(code);
+    var suppressedSuffix = _suppressedPlanProbeWarnings > 0
+      ? $"（期间省略 {_suppressedPlanProbeWarnings} 次同类提示）"
+      : string.Empty;
     var result = writeLog(config, LogLevel.Warn,
-      $"电源计划探测失败，停止本轮切换：{PowerCfgExecutor.DescribeFailure(probe.FailureKind, probe.Win32Error)}；合并省略 {_suppressedPlanProbeWarnings} 次同类异常。",
+      $"读取当前电源计划失败（{PowerCfgExecutor.DescribeFailure(probe.FailureKind, probe.Win32Error)}），跳过本轮切换{suppressedSuffix}",
       EventNameRegistry.PowerPlanProbeFailed, properties, null);
     if (result.IsAccepted() || result == GuardianLogWriteResult.SuppressedByLevel)
     {

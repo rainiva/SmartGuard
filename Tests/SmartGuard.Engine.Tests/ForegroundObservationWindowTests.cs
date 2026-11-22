@@ -135,6 +135,6 @@ public class ForegroundObservationWindowTests
     var messages = new List<string>();
     tracker.Drain(Config(), (_, _, message, _, _, _) =>
     { messages.Add(message); return GuardianLogWriteResult.AcceptedByPipeline; });
-    messages.Single().Should().Contain("无法识别").And.NotContain("已切换至后台");
+    messages.Single().Should().Contain("暂未识别当前前台程序").And.NotContain("已切至后台");
   }
 }

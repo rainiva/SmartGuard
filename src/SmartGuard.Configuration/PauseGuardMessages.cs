@@ -6,7 +6,7 @@ public static class PauseGuardMessages
   {
     if (previousPaused is null || previousPaused == currentPaused) return null;
     return currentPaused
-      ? "暂停守护选项已开启"
-      : "暂停守护选项已关闭";
+      ? "已暂停守护"
+      : "已恢复守护";
   }
 }

@@ -16,26 +16,32 @@ public static class GuardianLogMessages
     Guid? targetPlanGuid = null,
     Guid? actualPlanGuid = null)
   {
-    var pwr = isOnAc ? "已接通电源" : "使用电池";
-    var brightPart = brightness >= 0 ? $"亮度{brightness}%" : "无法读取亮度";
-    var observation = guardReason switch
+    var pwr = isOnAc ? "插电" : "电池";
+    var brightPart = brightness >= 0 ? $"亮度 {brightness}%" : "亮度未知";
+    var satisfied = !paused
+      && guardReason is GuardStatusCodes.Reasons.PolicySelected
+        or GuardStatusCodes.Reasons.ForegroundMatched
+        or GuardStatusCodes.Reasons.ManualActive
+      && targetPlanGuid is not null
+      && actualPlanGuid == targetPlanGuid;
+    var statusNote = guardReason switch
     {
-      GuardStatusCodes.Reasons.ManualActive => "正在使用手动选择的高性能计划",
+      GuardStatusCodes.Reasons.ManualActive => satisfied ? "手动高性能中，符合设置" : "手动高性能中",
       GuardStatusCodes.Reasons.Paused => "守护已暂停",
-      GuardStatusCodes.Reasons.WaitingForListedProgram => "当前未使用名单中的程序，保留当前计划",
-      GuardStatusCodes.Reasons.ForegroundObservation => "正在观察程序切换，保留当前计划",
-      GuardStatusCodes.Reasons.ForegroundIdentityUnknown => "暂时无法识别当前程序，保留当前计划",
-      GuardStatusCodes.Reasons.ForegroundListEmpty => "尚未添加名单程序，保留当前计划",
-      GuardStatusCodes.Reasons.ForegroundProgramPathsInvalid => "程序名单配置有误，保留当前计划",
-      GuardStatusCodes.Reasons.ConfigUnavailable => "无法读取设置，暂不自动调整",
-      GuardStatusCodes.Reasons.ProbeFailed => "无法读取当前电源计划",
-      GuardStatusCodes.Reasons.BlockedByLifecycle => "电脑正在休眠或恢复，暂不自动调整",
-      _ => paused ? "守护已暂停" : "仅查看当前计划",
+      GuardStatusCodes.Reasons.WaitingForListedProgram => "未使用名单程序，暂不调整",
+      GuardStatusCodes.Reasons.ForegroundObservation => "程序退出观察中，暂不调整",
+      GuardStatusCodes.Reasons.ForegroundIdentityUnknown => "暂未识别当前程序，暂不调整",
+      GuardStatusCodes.Reasons.ForegroundListEmpty => "程序名单为空，暂不调整",
+      GuardStatusCodes.Reasons.ForegroundProgramPathsInvalid => "程序名单配置有误，暂不调整",
+      GuardStatusCodes.Reasons.ConfigUnavailable => "无法读取配置，暂不调整",
+      GuardStatusCodes.Reasons.ProbeFailed => "无法读取当前计划",
+      GuardStatusCodes.Reasons.BlockedByLifecycle => "系统休眠或恢复中，暂不调整",
+      _ => paused ? "守护已暂停" : satisfied ? "符合设置" : null,
     };
-    if (!paused && (guardReason is GuardStatusCodes.Reasons.PolicySelected or GuardStatusCodes.Reasons.ForegroundMatched or GuardStatusCodes.Reasons.ManualActive)
-        && targetPlanGuid is not null && actualPlanGuid == targetPlanGuid)
-      observation += "，当前计划符合设置";
-    return $"运行情况：{label}，{idleSeconds}秒未操作。当前电源计划：{planName}。{observation}。电量{batteryPercent}%，{pwr}，{brightPart}。";
+    var planPart = statusNote is null
+      ? $"使用“{planName}”计划"
+      : $"使用“{planName}”计划（{statusNote}）";
+    return $"当前{label}（空闲 {idleSeconds} 秒），{planPart}，电量 {batteryPercent}%（{pwr}），{brightPart}";
   }
 
   public static string FormatStatusLabelChange(
@@ -46,11 +52,11 @@ public static class GuardianLogMessages
     bool isOnAc,
     int brightness)
   {
-    var pwr = isOnAc ? "已接通电源" : "使用电池";
-    var brightPart = brightness >= 0 ? $"亮度{brightness}%" : "无法读取亮度";
-    return $"使用状态变为：{label}，{idleSeconds}秒未操作。当前电源计划：{planName}。电量{batteryPercent}%，{pwr}，{brightPart}。";
+    var pwr = isOnAc ? "插电" : "电池";
+    var brightPart = brightness >= 0 ? $"亮度 {brightness}%" : "亮度未知";
+    return $"状态变为“{label}”（空闲 {idleSeconds} 秒），当前使用“{planName}”计划，电量 {batteryPercent}%（{pwr}），{brightPart}";
   }
 
   public static string FormatBrightnessChange(int before, int after)
-    => $"屏幕亮度从{before}%变为{after}%。";
+    => $"屏幕亮度 {before}% → {after}%";
 }

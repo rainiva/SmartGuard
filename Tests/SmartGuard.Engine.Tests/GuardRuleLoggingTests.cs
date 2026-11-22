@@ -50,15 +50,15 @@ public sealed class GuardRuleLoggingTests : IDisposable
     clock.Advance(TimeSpan.FromSeconds(120));
     foreground = @"C:\Other\another.exe";
     await Observe();
-    events.Count(x => x.Message.Contains("进入观察")).Should().Be(1);
+    events.Count(x => x.Message.Contains("进入 180 秒退出观察期")).Should().Be(1);
     clock.Advance(TimeSpan.FromSeconds(60));
     await Observe();
-    events.Should().Contain(x => x.Message.Contains("观察时间已结束"));
+    events.Should().Contain(x => x.Message.Contains("退出观察期已结束"));
     await Observe();
-    events.Count(x => x.Message.Contains("观察时间已结束")).Should().Be(1);
+    events.Count(x => x.Message.Contains("退出观察期已结束")).Should().Be(1);
     foreground = config.ForegroundProgramPaths[1];
     await Observe();
-    events.Should().Contain(x => x.Message.Contains("恢复自动检测"));
+    events.Should().Contain(x => x.Message.Contains("恢复自动守护"));
     applies.Should().Be(0);
   }
 
@@ -221,7 +221,7 @@ public sealed class GuardRuleLoggingTests : IDisposable
     coordinator.MarkForegroundSignal();
     await coordinator.RunCycleAsync(directive, 60, CancellationToken.None);
     tracker.Drain(config, Capture(events));
-    events.Last().Message.Should().Contain("进入观察窗口期（180秒）");
+    events.Last().Message.Should().Contain("进入 180 秒退出观察期");
     state.LastForegroundAdmitted.Should().BeFalse();
     full.Should().Be(1);
     queries.Should().Be(2);

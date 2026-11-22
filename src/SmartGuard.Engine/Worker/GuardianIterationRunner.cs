@@ -78,7 +78,7 @@ internal sealed partial class GuardianIterationRunner(
         _lastStatusPublishFailureAt = now;
         try
         {
-          writeLog(config, LogLevel.Warn, $"状态文件发布失败：{ex.GetType().Name}",
+          writeLog(config, LogLevel.Warn, $"状态文件更新失败（{ex.GetType().Name}）",
             EventNameRegistry.IterationError, null, null);
         }
         catch
@@ -239,7 +239,7 @@ internal sealed partial class GuardianIterationRunner(
       externalPlanNameForNotify = ResolvePlanName(current, config, planCatalog, activePlanInfo);
       if (state.LastLoggedExternalPlanGuid != current)
       {
-        var result = writeLog(config, LogLevel.Warn, $"检测到其他操作将电源计划改为“{externalPlanNameForNotify}”。", EventNameRegistry.ExternalPlanChange,
+        var result = writeLog(config, LogLevel.Warn, $"外部已将电源计划改为“{externalPlanNameForNotify}”", EventNameRegistry.ExternalPlanChange,
           new Dictionary<string, JsonElement> { ["actualPlanGuid"] = JsonSerializer.SerializeToElement(current) }, null);
         if (result.IsAccepted() || result == GuardianLogWriteResult.SuppressedByLevel)
           state.LastLoggedExternalPlanGuid = current;
@@ -281,7 +281,7 @@ internal sealed partial class GuardianIterationRunner(
         writeLog(
           config,
           LogLevel.Warn,
-          $"电源计划切换未验证成功：{PowerCfgExecutor.DescribeFailure(applied.FailureKind, applied.Win32Error)}",
+          $"切换电源计划失败：{PowerCfgExecutor.DescribeFailure(applied.FailureKind, applied.Win32Error)}",
           EventNameRegistry.PowerPlanApplyFailed, ActionProperties(expected, current, "failed"), null);
       }
       else
@@ -298,13 +298,16 @@ internal sealed partial class GuardianIterationRunner(
         switchedPlanName = ResolvePlanName(expected, config, planCatalog, activePlanInfo);
         if (result.Before >= 0 && result.After >= 0)
         {
-          writeLog(config, LogLevel.Info, $"电源计划已切换为“{switchedPlanName}”，并已确认生效。屏幕亮度：{result.Before}% → {result.After}%。当前{label}，电量{batteryPercent}%，{pwr}。", EventNameRegistry.PowerPlanSwitched, ActionProperties(expected, current, "verified"), null);
+          var brightnessPart = result.After == result.Before
+            ? $"亮度保持 {result.After}%"
+            : $"亮度 {result.Before}% → {result.After}%";
+          writeLog(config, LogLevel.Info, $"已切换至“{switchedPlanName}”计划，{brightnessPart}（当前{label}，电量 {batteryPercent}%，{pwr}）", EventNameRegistry.PowerPlanSwitched, ActionProperties(expected, current, "verified"), null);
           if (result.After != result.Before)
-            writeLog(config, LogLevel.Warn, $"未能完全恢复原来的屏幕亮度，已尝试 {config.BrightnessRetryCount} 次。", EventNameRegistry.IterationError, null, null);
+            writeLog(config, LogLevel.Warn, $"重试 {config.BrightnessRetryCount} 次后仍未能恢复原屏幕亮度", EventNameRegistry.IterationError, null, null);
         }
         else
         {
-          writeLog(config, LogLevel.Info, $"电源计划已切换为“{switchedPlanName}”，并已确认生效。无法确认切换后的屏幕亮度。", EventNameRegistry.PowerPlanSwitched, ActionProperties(expected, current, "verified"), null);
+          writeLog(config, LogLevel.Info, $"已切换至“{switchedPlanName}”计划，亮度未知（当前{label}，电量 {batteryPercent}%，{pwr}）", EventNameRegistry.PowerPlanSwitched, ActionProperties(expected, current, "verified"), null);
         }
         state.LastStatusLabel = label;
       }

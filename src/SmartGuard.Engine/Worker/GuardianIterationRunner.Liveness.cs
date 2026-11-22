@@ -31,7 +31,7 @@ internal sealed partial class GuardianIterationRunner
       if (PowerSchemeService.InFlightOperation is { } inFlightOp)
         properties["schemeCallInFlightOp"] = JsonSerializer.SerializeToElement(inFlightOp);
       writeLog(config, LogLevel.Warn,
-        $"守护已停工：已连续 {minutes} 分钟无法读取当前电源计划（{reason}），自动守护暂时无法切换计划。",
+        $"守护异常中断：已连续 {minutes} 分钟无法读取电源计划（{reason}），暂时无法自动切换",
         EventNameRegistry.GuardStalled, properties, null);
       // One notification per stall: the tray dedupes by event id; this path bypasses the plan-change preference.
       var stall = new NotificationEvent
@@ -47,7 +47,7 @@ internal sealed partial class GuardianIterationRunner
     }
     else if (observed.Transition == GuardLivenessTransition.Recovered)
     {
-      writeLog(config, LogLevel.Info, $"守护已恢复：电源计划读取恢复正常，此前停工 {minutes} 分钟。",
+      writeLog(config, LogLevel.Info, $"守护已恢复正常，此前中断 {minutes} 分钟",
         EventNameRegistry.GuardStallRecovered,
         new Dictionary<string, JsonElement> { ["stalledMs"] = stalledMs }, null);
     }

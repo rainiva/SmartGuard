@@ -28,7 +28,7 @@ public class GuardianLoopArchitectureTests
     loop.Should().Contain("RunStartupInitialization(config);");
     loop.Should().Contain("() => _powerCfgBrightnessSupported");
     loop.Should().Contain("GuardianExceptionStormHandler");
-    loop.Should().NotContain("INIT: 开始首次初始化");
+    loop.Should().NotContain("开始首次初始化");
     // Assert exception-storm ownership rather than forbidding words that also
     // legitimately describe unrelated native-probe recovery events.
     loop.Should().NotContain("_exceptionCounts");

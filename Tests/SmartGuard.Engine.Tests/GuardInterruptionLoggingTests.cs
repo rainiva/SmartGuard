@@ -87,7 +87,7 @@ public sealed class GuardInterruptionLoggingTests : IDisposable
       .Select(line => { LogJsonlFormatter.TryParseLine(line, out var item).Should().BeTrue(); return item!; })
       .Where(e => e.EventName == EventNameRegistry.ConfigReloaded).ToArray();
     events.Should().HaveCount(3, "initial adoption, same-count replacement, and recovery only");
-    events[2].Message.Should().Contain("读取恢复");
+    events[2].Message.Should().Contain("配置读取已恢复");
     events.Should().OnlyContain(e => !e.Message.Contains(@"C:\", StringComparison.Ordinal));
     (await pipeline.StopAsync()).Should().BeTrue();
   }
@@ -175,6 +175,7 @@ public sealed class GuardInterruptionLoggingTests : IDisposable
     guard.Properties!["guardReason"].GetString().Should().Be(reason);
     guard.Properties["actionResult"].GetString().Should().Be(action);
     events.Should().OnlyContain(e => !e.Message.Contains("计划正常", StringComparison.Ordinal));
+    guard.Message.Should().NotContain("本次没有切换电源计划");
     if (scenario is "empty" or "invalid" or "probe") queries.Should().Be(0);
     applies.Should().Be(scenario == "failed" ? 1 : 0);
     var heartbeats = events.Where(e => e.EventName == EventNameRegistry.HeartbeatTick).ToArray();

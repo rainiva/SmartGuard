@@ -247,7 +247,7 @@ public class Phase4LongRunReliabilityTests : IDisposable
     await run2.Should().NotThrowAsync();
 
     state.LastKnownGuid.Should().Be(planGuid);
-    logs.Count(l => l.EventName == EventNameRegistry.IterationError && l.Message.Contains("状态文件发布失败"))
+    logs.Count(l => l.EventName == EventNameRegistry.IterationError && l.Message.Contains("状态文件更新失败"))
       .Should().Be(1, "状态发布失败日志应按 5 分钟窗口限频，避免每轮刷屏");
   }
 

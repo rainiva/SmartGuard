@@ -84,10 +84,10 @@ public sealed partial class GuardianLoop
       var (eventName, message) = signal.Kind switch
       {
         PowerLifecycleKind.Suspending =>
-          (EventNameRegistry.PowerSuspendObserved, "电源生命周期：已观察到挂起信号"),
+          (EventNameRegistry.PowerSuspendObserved, "系统即将休眠"),
         PowerLifecycleKind.Resumed =>
-          (EventNameRegistry.PowerResumeObserved, "电源生命周期：已观察到恢复信号"),
-        _ => (EventNameRegistry.PowerSourceChanged, "电源生命周期：已观察到供电状态变化"),
+          (EventNameRegistry.PowerResumeObserved, "系统已从休眠恢复"),
+        _ => (EventNameRegistry.PowerSourceChanged, "检测到供电状态变化"),
       };
 
       var logEvent = EngineLogEvents.CreateLifecycle(
@@ -140,7 +140,7 @@ public sealed partial class GuardianLoop
         EnqueueLog(restored ? LogLevel.Info : LogLevel.Warn, EngineLogEvents.Create(
           restored ? LogLevel.Info : LogLevel.Warn,
           restored ? EventNameRegistry.RecoveryRestored : EventNameRegistry.RecoveryDegraded,
-          restored ? "主日志写入已恢复" : "主日志写入降级，正在尝试回退",
+          restored ? "主日志写入已恢复" : "主日志写入异常，已切换至备用日志",
           properties: new Dictionary<string, System.Text.Json.JsonElement>
           {
             ["fallbackWritten"] = System.Text.Json.JsonSerializer.SerializeToElement(result.FallbackWritten),
@@ -170,7 +170,7 @@ public sealed partial class GuardianLoop
       var maintenance = SmartGuardLogWriter.MaintainSupplementalLog(path);
       if (!maintenance.Completed)
         EnqueueLog(LogLevel.Warn, EngineLogEvents.Create(LogLevel.Warn, EventNameRegistry.PipelineHealthSampled,
-          "附加日志维护未完成", properties: new Dictionary<string, JsonElement>
+          "备用日志清理未完成", properties: new Dictionary<string, JsonElement>
           {
             ["sourceKind"] = JsonSerializer.SerializeToElement(Path.GetFileName(path)),
             ["maintenanceSucceeded"] = JsonSerializer.SerializeToElement(maintenance.Succeeded),
@@ -197,7 +197,7 @@ public sealed partial class GuardianLoop
       {
         _lastLogHealthPublishErrorAt = now;
         EnqueueLog(LogLevel.Error, EngineLogEvents.Create(LogLevel.Error,
-          EventNameRegistry.IterationError, "日志健康状态发布失败"));
+          EventNameRegistry.IterationError, "日志健康状态更新失败"));
       }
     }
   }

@@ -1,4 +1,5 @@
 using FluentAssertions;
+using SmartGuard.Contracts;
 using SmartGuard.Engine.Worker;
 
 namespace SmartGuard.Engine.Tests;
@@ -18,27 +19,37 @@ public class GuardianLogMessagesTests
   public void FormatHeartbeat_includes_brightness_when_supported()
   {
     GuardianLogMessages.FormatHeartbeat("活跃", "高性能", idleSeconds: 12, batteryPercent: 90, isOnAc: true, paused: false, brightness: 56)
-      .Should().Be("运行情况：活跃，12秒未操作。当前电源计划：高性能。仅查看当前计划。电量90%，已接通电源，亮度56%。");
+      .Should().Be("当前活跃（空闲 12 秒），使用“高性能”计划，电量 90%（插电），亮度 56%");
+  }
+
+  [Fact]
+  public void FormatHeartbeat_shows_satisfied_note_when_target_matches_actual()
+  {
+    var plan = Guid.NewGuid();
+    GuardianLogMessages.FormatHeartbeat(
+        "活跃", "高性能", idleSeconds: 12, batteryPercent: 90, isOnAc: true, paused: false, brightness: 56,
+        guardReason: GuardStatusCodes.Reasons.PolicySelected, targetPlanGuid: plan, actualPlanGuid: plan)
+      .Should().Be("当前活跃（空闲 12 秒），使用“高性能”计划（符合设置），电量 90%（插电），亮度 56%");
   }
 
   [Fact]
   public void FormatHeartbeat_shows_na_when_brightness_unsupported()
   {
     GuardianLogMessages.FormatHeartbeat("活跃", "平衡", idleSeconds: 900, batteryPercent: 50, isOnAc: false, paused: true, brightness: -1)
-      .Should().Be("运行情况：活跃，900秒未操作。当前电源计划：平衡。守护已暂停。电量50%，使用电池，无法读取亮度。");
+      .Should().Be("当前活跃（空闲 900 秒），使用“平衡”计划（守护已暂停），电量 50%（电池），亮度未知");
   }
 
   [Fact]
   public void FormatStatusLabelChange_includes_brightness()
   {
     GuardianLogMessages.FormatStatusLabelChange("空闲", idleSeconds: 420, "平衡", 80, isOnAc: true, brightness: 40)
-      .Should().Be("使用状态变为：空闲，420秒未操作。当前电源计划：平衡。电量80%，已接通电源，亮度40%。");
+      .Should().Be("状态变为“空闲”（空闲 420 秒），当前使用“平衡”计划，电量 80%（插电），亮度 40%");
   }
 
   [Fact]
   public void FormatBrightnessChange_shows_before_and_after()
   {
     GuardianLogMessages.FormatBrightnessChange(56, 40)
-      .Should().Be("屏幕亮度从56%变为40%。");
+      .Should().Be("屏幕亮度 56% → 40%");
   }
 }

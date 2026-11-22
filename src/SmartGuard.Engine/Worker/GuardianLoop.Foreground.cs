@@ -140,7 +140,7 @@ public sealed partial class GuardianLoop
     WriteLog(
       LoadConfig(),
       LogLevel.Warn,
-      $"前台事件监听不可用（{failure ?? "原因未知"}），已降级为周期采样",
+      $"前台窗口监听不可用（{failure ?? "原因未知"}），已降级为定时检测",
       EventNameRegistry.ForegroundListenerDegraded);
   }
 
@@ -173,14 +173,14 @@ public sealed partial class GuardianLoop
       {
         var cfg = LoadConfig();
         if (cfg is not null) _exceptionStormHandler.TrackAndLogException(ex, cfg);
-        else WriteLog(null, LogLevel.Error, "守护周期异常；配置不可用，详细诊断不可用", EventNameRegistry.IterationError);
+        else WriteLog(null, LogLevel.Error, "守护周期异常（配置不可用，无法记录详细信息）", EventNameRegistry.IterationError);
       }
       catch
       {
         // Error formatting/configuration may also fail. Use a fixed bounded
         // event, never synchronous disk IO or recursive error logging here.
         EnqueueLog(LogLevel.Error, EngineLogEvents.Create(
-          LogLevel.Error, EventNameRegistry.IterationError, "守护周期异常，详细诊断不可用"));
+          LogLevel.Error, EventNameRegistry.IterationError, "守护周期异常（无法记录详细信息）"));
       }
     }
   }
