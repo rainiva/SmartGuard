@@ -47,7 +47,7 @@ internal static class CliRouter
       "install" => RunInstall(root, positional),
       "uninstall" => InstallCommands.RunUninstall(root),
       "start" => CliStartHandlers.Run(root, positional, args, output, error),
-      "restart" => RunRestart(root, positional, output, error),
+      "restart" => RunRestart(root, positional, args, output, error),
       "open" => CliOpenHandlers.Run(root, positional, error),
       "status" => RunStatus(root, output),
       "publish" => CliPublishHandlers.Run(root, positional, output, error),
@@ -63,15 +63,22 @@ internal static class CliRouter
     return InstallCommands.RunInstall(root, skipPublish, createDesktopShortcut, skipScheduledTasks);
   }
 
-  private static int RunRestart(string root, List<string> positional, TextWriter output, TextWriter error)
+  private static int RunRestart(string root, List<string> positional, string[] args, TextWriter output, TextWriter error)
   {
-    if (positional.Count < 2 || !positional[1].Equals("tray", StringComparison.OrdinalIgnoreCase))
+    var target = positional.Count < 2 ? string.Empty : positional[1].ToLowerInvariant();
+    return target switch
     {
-      error.WriteLine("Usage: SmartGuard.Cli restart tray [--root <dir>]");
-      return 1;
-    }
+      "tray" => CliTrayHandlers.Restart(root, output, error),
+      "guardian" => CliAdminRunner.RunElevatedIfNeeded(args,
+        () => CliGuardianHandlers.Restart(() => EngineLifecycle.RestartGuardian(root), output, error)),
+      _ => RestartUsage(error),
+    };
+  }
 
-    return CliTrayHandlers.Restart(root, output, error);
+  private static int RestartUsage(TextWriter error)
+  {
+    error.WriteLine("Usage: SmartGuard.Cli restart tray|guardian [--root <dir>]");
+    return 1;
   }
 
   private static int RunStatus(string root, TextWriter output)

@@ -16,8 +16,29 @@ internal static class TrayGuardianRecoveryHandler
 {
   internal static readonly TimeSpan RecoveryCooldown = TimeSpan.FromMinutes(2);
 
+  internal static readonly TimeSpan ManualRestartTimeout = TimeSpan.FromSeconds(60);
+
   internal static bool IsStatusUnavailable(StatusPayload? status, DateTimeOffset nowUtc)
     => status is null || !GuardStatusFreshness.IsFresh(status.timestamp, nowUtc);
+
+  /// <summary>
+  /// 手动重启入口可见：失联（状态不可用）或新鲜状态报告停工。存活但停工的 Engine 持续发布新鲜状态，
+  /// 仅靠失联判定永远不会给出补救入口；过期状态的内容不可信，由失联状态机单独决定。
+  /// </summary>
+  internal static bool ShouldOfferRestart(StatusPayload? status, bool guardianUnavailable, DateTimeOffset nowUtc)
+    => guardianUnavailable
+      || (!IsStatusUnavailable(status, nowUtc) && status!.guardHealth?.Code == GuardHealthCodes.Stalled);
+
+  /// <summary>手动入口执行真正的重启（结束任务 → 只停 Engine → 运行任务），不是仅启动。</summary>
+  internal static string ManualRestartArguments(string root) => $"restart guardian --root \"{root}\"";
+
+  /// <summary>null 退出码表示提权进程未在时限内结束：结果未确认，不宣称成功或失败。</summary>
+  internal static string? DescribeManualRestartFailure(int? exitCode) => exitCode switch
+  {
+    0 => null,
+    null => "重启守护服务结果未确认，请稍后查看托盘状态。",
+    _ => $"重启守护服务失败（退出码 {exitCode}），详情见启动日志 SmartGuard.startup.log。",
+  };
 
   internal static int RegisterUnavailableStatusRead(
     int missedStatusReads,

@@ -129,7 +129,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     }
 
     var unavailable = _recoveryState.GuardianUnavailable;
-    _restartGuardianItem.Visible = unavailable;
+    _restartGuardianItem.Visible = TrayGuardianRecoveryHandler.ShouldOfferRestart(update.Status, unavailable, DateTimeOffset.UtcNow);
     if (_displayState.Apply(update.Status, guardianUnavailable: unavailable))
     {
       _notifyIcon.Text = _displayState.Tooltip;
@@ -185,12 +185,15 @@ public sealed class TrayApplicationContext : ApplicationContext
     _restartGuardianItem.Enabled = false;
     try
     {
-      await Task.Run(() =>
+      var exitCode = await Task.Run(() =>
       {
-        var cliExe = SmartGuardPaths.CliExe(_root);
-        using var proc = ElevationHelper.StartElevated(cliExe, $"start guardian --root \"{_root}\"");
+        using var proc = ElevationHelper.StartElevated(SmartGuardPaths.CliExe(_root), TrayGuardianRecoveryHandler.ManualRestartArguments(_root));
+        return proc is not null && proc.WaitForExit(TrayGuardianRecoveryHandler.ManualRestartTimeout) ? proc.ExitCode : (int?)null;
       });
-      if (!_disposed) ScheduleRefresh();
+      if (_disposed) return;
+      ScheduleRefresh();
+      if (TrayGuardianRecoveryHandler.DescribeManualRestartFailure(exitCode) is { } failure)
+        MessageBox.Show(failure, "智能电源守护", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
     catch (Exception ex)
     {
