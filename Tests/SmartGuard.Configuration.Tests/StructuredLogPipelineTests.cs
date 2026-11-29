@@ -20,6 +20,8 @@ public class StructuredLogPipelineTests
     HighQueueCapacity = 8,
     MaxBatchSize = 200,
     FlushIntervalMs = 60_000,
+    // 本类没有用例断言停止超时；默认 3 秒在负载下会被调度延迟耗尽，这里只作防挂死兜底。
+    ShutdownTimeoutMs = 30_000,
   };
 
   [Fact]
