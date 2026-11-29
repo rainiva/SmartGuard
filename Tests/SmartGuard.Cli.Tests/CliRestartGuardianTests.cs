@@ -35,11 +35,21 @@ public class CliRestartGuardianTests
   [Fact]
   public void Restart_without_a_known_target_prints_usage_listing_guardian()
   {
-    var error = new StringWriter();
+    // Explicit root: discovery would otherwise depend on an untracked SmartGuard.config.json above the test binaries.
+    var root = Path.Combine(Path.GetTempPath(), "sg-cli-restart-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    try
+    {
+      var error = new StringWriter();
 
-    var exit = CliRouter.Run(["restart"], TextWriter.Null, error);
+      var exit = CliRouter.Run(["restart", "--root", root], TextWriter.Null, error);
 
-    exit.Should().Be(1);
-    error.ToString().Should().Contain("restart tray|guardian");
+      exit.Should().Be(1);
+      error.ToString().Should().Contain("restart tray|guardian");
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
   }
 }
