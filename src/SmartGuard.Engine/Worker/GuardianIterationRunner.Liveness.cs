@@ -38,7 +38,7 @@ internal sealed partial class GuardianIterationRunner
       {
         kind = NotificationKinds.GuardStalled,
         title = "智能电源守护已停工",
-        body = $"已连续 {minutes} 分钟无法读取电源计划（{reason}），自动守护暂时无法工作。",
+        body = $"已连续 {minutes} 分钟无法读取电源计划（{reason}），自动守护暂时无法工作。可右键托盘图标选择“重启守护服务（管理员）”。",
       };
       var now = MonotonicNow(timeProvider ?? TimeProvider.System);
       state.LastEmittedNotification = stall;

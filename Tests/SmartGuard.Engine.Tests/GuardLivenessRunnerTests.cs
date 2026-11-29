@@ -90,6 +90,16 @@ public sealed class GuardLivenessRunnerTests
   });
 
   [Fact]
+  public Task Stall_notification_tells_the_user_where_to_restart() => InFakeNative(async () =>
+  {
+    using var h = new Harness();
+    await h.RoundsAsync(GuardLivenessTracker.Threshold);
+
+    // GUARD-INV-MANUAL-RESTART：停工时补救入口在托盘右键菜单，通知必须指明位置。
+    h.Status().notificationEvent!.body.Should().Contain("右键托盘图标").And.Contain("“重启守护服务（管理员）”");
+  });
+
+  [Fact]
   public Task A_successful_read_ends_the_stall_once() => InFakeNative(async () =>
   {
     using var h = new Harness();
