@@ -24,8 +24,9 @@ internal sealed partial class GuardianIterationRunner
         && decision.Reason is not GuardDecisionReason.ManualActive and not GuardDecisionReason.Paused)
       _observations.ObserveAdmission(new(decision.Source == GuardDecisionSource.Automatic, decision.Reason, decision.MatchedRuleIndex),
         foreground.ExecutablePath, at, state.ForegroundObservationPhase,
-        read.Config.ForegroundObservationSec, state.LastListedProgram);
-    _observations.ObserveExecution(source, reason, decision.TargetPlanGuid, actual, action, at);
+        read.Config.ForegroundObservationSec, state.LastListedProgram, foreground.FailureReason);
+    _observations.ObserveExecution(source, reason, decision.TargetPlanGuid, actual, action, at,
+      identityFailureReason: foreground.FailureReason);
   }
 
   private static IReadOnlyDictionary<string, JsonElement> ActionProperties(Guid? target, Guid? actual, string action)

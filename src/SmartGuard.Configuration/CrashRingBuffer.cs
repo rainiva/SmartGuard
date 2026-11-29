@@ -50,14 +50,22 @@ public sealed class CrashRingBuffer
 
   public IReadOnlyList<string> Drain()
   {
-    lock (_lock)
+    // 崩溃路径有界获锁：若另一线程在持锁时挂起，宁可跳过环形快照也要确保后续 CrashLogWriter.Write 能够落盘。
+    var lockTaken = false;
+    try
     {
-      if (_count == 0) return Array.Empty<string>();
+      Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(200), ref lockTaken);
+      if (!lockTaken || _count == 0) return Array.Empty<string>();
       var result = new string[_count];
       var start = (_head - _count + _capacity) % _capacity;
       for (var i = 0; i < _count; i++)
         result[i] = _slots[(start + i) % _capacity];
       return result;
+    }
+    finally
+    {
+      if (lockTaken)
+        Monitor.Exit(_lock);
     }
   }
 

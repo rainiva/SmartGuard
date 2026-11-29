@@ -8,8 +8,8 @@ public static class EngineLifecycle
   {
     foreach (var taskName in ScheduledTaskRegistrar.TaskNames)
     {
-      TryRunSchtasks($"/End /TN \"{taskName}\" /F");
       TryRunSchtasks($"/Change /TN \"{taskName}\" /Disable");
+      TryRunSchtasks($"/End /TN \"{taskName}\"");
     }
   }
 
@@ -41,8 +41,17 @@ public static class EngineLifecycle
     {
       try
       {
-        if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(processName))
-                   .Any(process => process.Id != currentProcessId))
+        var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(processName));
+        var found = false;
+        foreach (var process in processes)
+        {
+          using (process)
+          {
+            if (process.Id != currentProcessId)
+              found = true;
+          }
+        }
+        if (found)
           return true;
       }
       catch
@@ -72,18 +81,21 @@ public static class EngineLifecycle
       var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(processName));
       foreach (var process in processes)
       {
-        if (process.Id == currentProcessId)
-          continue;
+        using (process)
+        {
+          if (process.Id == currentProcessId)
+            continue;
 
-        try
-        {
-          process.Kill(entireProcessTree: true);
-          if (!process.WaitForExit(5000))
+          try
+          {
+            process.Kill(entireProcessTree: true);
+            if (!process.WaitForExit(5000))
+              TryForceKillProcessById(process.Id);
+          }
+          catch
+          {
             TryForceKillProcessById(process.Id);
-        }
-        catch
-        {
-          TryForceKillProcessById(process.Id);
+          }
         }
       }
     }

@@ -26,6 +26,7 @@ internal sealed class PowerSchemeExecutor
   private readonly SemaphoreSlim _gate = new(1, 1);
   private long _inFlightSince;
   private long _lastSucceededAt;
+  private string? _inFlightOperation;
 
   internal PowerSchemeExecutor(IPowrProfNative native, TimeSpan? deadlineOverride = null, TaskScheduler? scheduler = null)
   {
@@ -39,6 +40,7 @@ internal sealed class PowerSchemeExecutor
   internal TaskScheduler Scheduler { get; }
   internal bool IsCallInFlight => Volatile.Read(ref _inFlightSince) != 0;
   internal long? InFlightSince => Volatile.Read(ref _inFlightSince) is var at && at != 0 ? at : (long?)null;
+  internal string? InFlightOperation => Volatile.Read(ref _inFlightOperation);
   internal long? LastSucceededAt => Volatile.Read(ref _lastSucceededAt) is var at && at != 0 ? at : (long?)null;
 
   private enum Outcome { Completed, Faulted, Skipped, NotAdmitted }
@@ -49,11 +51,12 @@ internal sealed class PowerSchemeExecutor
   }
 
   internal async Task<PowerSchemeResult<T>> RunAsync<T>(Func<IPowrProfNative, (uint Rc, T Value)> operation,
-    TimeSpan deadline, Func<bool>? admit, CancellationToken cancellationToken)
+    TimeSpan deadline, Func<bool>? admit, CancellationToken cancellationToken, string operationName = "scheme-op")
   {
     cancellationToken.ThrowIfCancellationRequested();
     var started = System.Diagnostics.Stopwatch.GetTimestamp();
     if (!_gate.Wait(0)) return Failed<T>("call-pending", null, started);
+    Volatile.Write(ref _inFlightOperation, operationName);
     Volatile.Write(ref _inFlightSince, started);
     var ticket = new Ticket();
     Task<(Outcome Outcome, uint Rc, T? Value)> call;
@@ -121,6 +124,7 @@ internal sealed class PowerSchemeExecutor
   private void Release()
   {
     Volatile.Write(ref _inFlightSince, 0);
+    Volatile.Write(ref _inFlightOperation, null);
     _gate.Release();
   }
 
@@ -163,31 +167,32 @@ internal static class PowerSchemeService
 
   internal static bool IsCallInFlight => Current.IsCallInFlight;
   internal static long? InFlightSince => Current.InFlightSince;
+  internal static string? InFlightOperation => Current.InFlightOperation;
   internal static long? LastSucceededAt => Current.LastSucceededAt;
 
   internal static Task<PowerSchemeResult<Guid>> GetActiveAsync(CancellationToken cancellationToken = default)
-    => Current.RunAsync(native => (native.GetActiveScheme(out var scheme), scheme), DefaultDeadline, null, cancellationToken);
+    => Current.RunAsync(native => (native.GetActiveScheme(out var scheme), scheme), DefaultDeadline, null, cancellationToken, "get-active");
 
   internal static Task<PowerSchemeResult<bool>> SetActiveAsync(Guid scheme, Func<bool>? admit = null,
     CancellationToken cancellationToken = default)
-    => WriteExecutor().RunAsync(native => (native.SetActiveScheme(scheme), true), DefaultDeadline, admit, cancellationToken);
+    => WriteExecutor().RunAsync(native => (native.SetActiveScheme(scheme), true), DefaultDeadline, admit, cancellationToken, "set-active");
 
   internal static Task<PowerSchemeResult<string>> ReadNameAsync(Guid scheme, CancellationToken cancellationToken = default)
-    => Current.RunAsync(native => (native.ReadFriendlyName(scheme, out var name), name), DefaultDeadline, null, cancellationToken);
+    => Current.RunAsync(native => (native.ReadFriendlyName(scheme, out var name), name), DefaultDeadline, null, cancellationToken, "read-name");
 
   internal static Task<PowerSchemeResult<IReadOnlyList<Guid>>> EnumerateSchemesAsync(CancellationToken cancellationToken = default)
     => Current.RunAsync<IReadOnlyList<Guid>>(native => (native.EnumerateSchemes(out var schemes), schemes),
-      EnumerateDeadline, null, cancellationToken);
+      EnumerateDeadline, null, cancellationToken, "enumerate");
 
   internal static Task<PowerSchemeResult<uint>> ReadValueIndexAsync(Guid scheme, PowerSchemeSetting setting, PowerSource source,
     CancellationToken cancellationToken = default)
     => Current.RunAsync(native => (native.ReadValueIndex(scheme, VideoSubgroupGuid, SettingGuid(setting), source, out var value), value),
-      DefaultDeadline, null, cancellationToken);
+      DefaultDeadline, null, cancellationToken, "read-value");
 
   internal static Task<PowerSchemeResult<bool>> WriteValueIndexAsync(Guid scheme, PowerSchemeSetting setting, PowerSource source,
     uint value, Func<bool>? admit = null, CancellationToken cancellationToken = default)
     => WriteExecutor().RunAsync(native => (native.WriteValueIndex(scheme, VideoSubgroupGuid, SettingGuid(setting), source, value), true),
-      DefaultDeadline, admit, cancellationToken);
+      DefaultDeadline, admit, cancellationToken, "write-value");
 
   private static Guid SettingGuid(PowerSchemeSetting setting) => setting switch
   {

@@ -25,13 +25,13 @@ internal sealed class GuardianFirstRunInitializer
   internal bool InitializeIfNeeded(GuardConfig config, ref bool powerCfgBrightnessSupported)
   {
     var firstRun = !File.Exists(_initMarkerPath);
-    if (firstRun) _writeLog(config, LogLevel.Info, "INIT: 开始首次初始化...");
+    if (firstRun) _writeLog(config, LogLevel.Info, "开始首次初始化");
     var (capability, probe) = PowerCfgExecutor.ProbeBrightnessCapability(config.BalancedPlanGuid);
     if (capability == BrightnessCapability.ProbeFailed)
     {
       // Unknown is not "unsupported": keep the current mode, write no marker, retry on the next start.
       _writeLog(config, LogLevel.Warn,
-        $"INIT: 亮度设置项探测失败（{PowerCfgExecutor.DescribeSchemeFailure(probe)}），保持当前模式，下次启动重试");
+        $"亮度能力探测失败（{PowerCfgExecutor.DescribeSchemeFailure(probe)}），保持当前模式，下次启动重试");
       return false;
     }
 
@@ -60,19 +60,27 @@ internal sealed class GuardianFirstRunInitializer
       if (failure is { } failed)
       {
         _writeLog(config, LogLevel.Warn,
-          $"INIT: 电源计划亮度设置项写入失败（{PowerCfgExecutor.DescribeSchemeFailure(failed)}），未写完成标记，下次启动重试");
+          $"电源计划亮度设置写入失败（{PowerCfgExecutor.DescribeSchemeFailure(failed)}），未写完成标记，下次启动重试");
         return false;
       }
-      if (b >= 0) _writeLog(config, LogLevel.Info, $"INIT: 三个电源计划的亮度设置项已对齐为 {b}%");
+      if (b >= 0) _writeLog(config, LogLevel.Info, $"已将三个电源计划的亮度设置对齐为 {b}%");
     }
     else
     {
-      _writeLog(config, LogLevel.Info, "INIT: 本机电源计划不含亮度设置项，已切换为 WMI-only 模式（切计划后写回亮度）");
+      _writeLog(config, LogLevel.Info, "当前设备不支持电源计划亮度项，已切换为仅通过 WMI 恢复亮度");
     }
 
-    _writeLog(config, LogLevel.Info, "INIT: 请手动关闭 CABC 与节电模式降亮度");
-    File.WriteAllText(_initMarkerPath, DateTime.Now.ToString("s"));
-    _writeLog(config, LogLevel.Info, "INIT: 首次初始化完成");
+    _writeLog(config, LogLevel.Info, "提示：如亮度仍异常，请手动关闭系统自适应亮度（CABC）与节电模式降亮度");
+    try
+    {
+      File.WriteAllText(_initMarkerPath, DateTime.Now.ToString("s"));
+    }
+    catch (Exception ex)
+    {
+      _writeLog(config, LogLevel.Warn, $"首次初始化标记写入失败（{ex.Message}），下次启动将重试");
+      return false;
+    }
+    _writeLog(config, LogLevel.Info, "首次初始化完成");
     return true;
   }
 }

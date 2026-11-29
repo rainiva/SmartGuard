@@ -131,4 +131,85 @@ public class IdleTrackerTests
         time.SetUtcNow(time.GetUtcNow().AddHours(-8));
         tracker.Sample(() => 40).Should().Be(40);
     }
+
+    [Fact]
+    public void Non_input_wake_does_not_leak_sleep_wall_clock_back_into_awake_idle_on_later_samples()
+    {
+        var time = new ManualTimeProvider();
+        var tracker = new IdleTracker(time);
+
+        tracker.Sample(() => 100u).Should().Be(100u);
+        time.Advance(TimeSpan.FromHours(8));
+        tracker.ResetAfterResume();
+
+        // First sample after lid/power-button wake: OS GetLastInputInfo still includes the 8-hour sleep.
+        tracker.Sample(() => 28_800u).Should().Be(0u);
+
+        // Second sample 5s later (resume stabilization finished, user has not touched mouse/keyboard yet).
+        time.Advance(TimeSpan.FromSeconds(5));
+        tracker.Sample(() => 28_805u).Should().Be(5u,
+            "sleep wall clock from GetLastInputInfo must not re-enter awake idle before real user input");
+
+        // Still no input 20s later: awake idle grows strictly by monotonic awake elapsed time.
+        time.Advance(TimeSpan.FromSeconds(20));
+        tracker.Sample(() => 28_825u).Should().Be(25u);
+
+        // Real user activity resets and restores normal tracking.
+        time.Advance(TimeSpan.FromSeconds(2));
+        tracker.Sample(() => 0u).Should().Be(0u);
+        time.Advance(TimeSpan.FromSeconds(30));
+        tracker.Sample(() => 30u).Should().Be(30u);
+    }
+
+    [Fact]
+    public void Intermittent_active_user_within_poll_interval_is_not_misclassified_as_idle()
+    {
+        var time = new ManualTimeProvider();
+        var tracker = new IdleTracker(time);
+
+        // 用户每 5~10 秒滚动/点击一次，轮询间隔 15 秒：每次采样 apiIdle 在 5~10s 之间波动
+        tracker.Sample(() => 5u).Should().Be(5u);
+
+        uint[] activeSamples = [5u, 10u, 5u, 8u, 12u, 6u, 9u, 5u, 10u, 7u, 11u, 5u, 8u, 6u, 10u, 5u, 9u, 7u, 6u, 8u];
+        foreach (var sample in activeSamples)
+        {
+            time.Advance(TimeSpan.FromSeconds(15));
+            var idle = tracker.Sample(() => sample);
+            idle.Should().BeLessThanOrEqualTo(15u,
+                "正常间歇性操作的用户每次输入都在当前轮询窗口内，不得被错误累加至空闲阈值");
+        }
+    }
+
+    [Fact]
+    public void Subsecond_repeated_samples_do_not_lose_monotonic_idle_time()
+    {
+        var time = new ManualTimeProvider();
+        var tracker = new IdleTracker(time);
+
+        tracker.Sample(() => 10u).Should().Be(10u);
+        // 连续 20 次间隔 500ms（合计 10 秒）读取不可用，不应因亚秒截断丢失全部 10 秒
+        uint last = 10u;
+        for (var i = 0; i < 20; i++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(500));
+            last = tracker.SampleUnavailable();
+        }
+
+        last.Should().Be(20u);
+    }
+
+    [Fact]
+    public void SampleUnavailable_clears_stale_previous_api_idle_so_recovery_detects_activity()
+    {
+        var time = new ManualTimeProvider();
+        var tracker = new IdleTracker(time);
+
+        tracker.Sample(() => 100u).Should().Be(100u);
+        time.Advance(TimeSpan.FromSeconds(30));
+        tracker.SampleUnavailable().Should().Be(130u);
+
+        // 不可用期间用户活动过，恢复采样时 apiIdle 仅 8 秒
+        time.Advance(TimeSpan.FromSeconds(15));
+        tracker.Sample(() => 8u).Should().Be(8u);
+    }
 }

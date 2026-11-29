@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**状态：** 第 5 版草案，已于 2026-11-20 将独立 .NET 8 验证通过的测试收尾最小修订回写（见文末“测试收尾集中验证与回写记录”）；主体设计不变，待用户批准后实施。隔离辅助代码通过不代表第三阶段实现、xUnit 集成或真实进程验收通过。设计见 [2026-11-19-process-cleanup-reopen.md](2026-11-19-process-cleanup-reopen.md) 第 3 版（3v.1–3v.7），第 2 版正文中被第 3 版保留的小节一并适用。旧计划 [2026-11-19-process-cleanup-reopen-plan.md](2026-11-19-process-cleanup-reopen-plan.md) 已作废，本计划不复用其内容。
+**状态：** 第 5 版，**已实施并合并到 main**（PR #7，`8967db70`；安装版本 1.6.6）。实施与验证记录见[设计 3v.8](2026-11-19-process-cleanup-reopen.md#3v8-实施与验证记录)。文末“测试收尾集中验证与回写记录”是实施前对收尾辅助代码的隔离验证，不是第三阶段的验收证据。设计见 [2026-11-19-process-cleanup-reopen.md](2026-11-19-process-cleanup-reopen.md) 第 3 版（3v.1–3v.7），第 2 版正文中被第 3 版保留的小节一并适用。旧计划 [2026-11-19-process-cleanup-reopen-plan.md](2026-11-19-process-cleanup-reopen-plan.md) 已作废，本计划不复用其内容。
 
 **基线：** main `674ba619`（第二阶段、PR #4、PR #5 均已合并）。PR #4 已建立禁止并行的测试集合 `ProcessHandleMeasurement` 与类 `PowerCfgProcessRunnerHandleTests`，本计划的句柄测量放在其中。已核实：
 - `PowerCfgProcessRunner` 只剩 `RunProcess`/`RunProcessAsync`，生产调用方只有 `WmiProbeProcess`（全仓 grep）。设计 3.6 表因此只剩 `WmiProbeProcess` 一行。

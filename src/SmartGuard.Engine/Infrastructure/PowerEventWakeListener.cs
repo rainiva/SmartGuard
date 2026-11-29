@@ -12,8 +12,9 @@ internal sealed class PowerEventWakeListener : IDisposable
   private bool _usedTestOverride;
   private readonly object _gate = new();
   private IDisposable? _nativeSubscription;
+  private static readonly TimeSpan ResumeDedupeWindow = TimeSpan.FromSeconds(10);
   private bool _disposed;
-  private bool _resumeDelivered;
+  private long? _lastResumeTimestamp;
   private volatile bool _enabled;
   private volatile string? _failureReason;
 
@@ -89,13 +90,17 @@ internal sealed class PowerEventWakeListener : IDisposable
       if (_disposed || _failureReason is not null) return;
       if (type == 4) // PBT_APMSUSPEND
       {
-        _resumeDelivered = false;
+        _lastResumeTimestamp = null;
         Publish(PowerLifecycleKind.Suspending);
       }
-      else if (type is 18 or 7 && !_resumeDelivered)
+      else if (type is 18 or 7)
       {
-        _resumeDelivered = true;
-        Publish(PowerLifecycleKind.Resumed);
+        var now = _timeProvider.GetTimestamp();
+        if (_lastResumeTimestamp is null || _timeProvider.GetElapsedTime(_lastResumeTimestamp.Value, now) >= ResumeDedupeWindow)
+        {
+          _lastResumeTimestamp = now;
+          Publish(PowerLifecycleKind.Resumed);
+        }
       }
     }
   }
@@ -151,7 +156,12 @@ internal sealed class PowerEventWakeListener : IDisposable
 
     public NativeRegistration(Action<uint> onEvent)
     {
-      Callback callback = (_, type, _) => { onEvent(type); return 0; };
+      Callback callback = (_, type, _) =>
+      {
+        try { onEvent(type); }
+        catch { /* Managed exceptions must never cross the native Win32 callback boundary. */ }
+        return 0;
+      };
       _callbackRoot = GCHandle.Alloc(callback);
       try
       {

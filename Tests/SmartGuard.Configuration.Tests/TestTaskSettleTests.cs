@@ -43,7 +43,8 @@ public class TestTaskSettleTests
         finally
         {
             gate.TrySetResult();
-            SpinWait.SpinUntil(() => resource.Disposed, TimeSpan.FromSeconds(5)).Should().BeTrue("released once the task ends");
+            // 释放由任务结束后的线程池延续完成；30 秒只作防挂死兜底，不以等待时长判断对错。
+            SpinWait.SpinUntil(() => resource.Disposed, TimeSpan.FromSeconds(30)).Should().BeTrue("released once the task ends");
         }
     }
 

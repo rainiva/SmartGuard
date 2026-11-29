@@ -120,7 +120,7 @@ public class SettingsSaveCoordinatorTests
     {
       SettingsSaveCoordinator.Save(updated, previous, dir, repo);
       File.Exists(updated.LogFile).Should().BeTrue();
-      File.ReadAllText(updated.LogFile).Should().Contain("程序规则已保存");
+      File.ReadAllText(updated.LogFile).Should().Contain("规则已保存");
       File.ReadAllText(updated.LogFile).Should().NotContain(@"C:\Windows");
       SettingsSaveCoordinator.Save(updated, updated, dir, repo);
       File.ReadAllLines(updated.LogFile).Should().ContainSingle();

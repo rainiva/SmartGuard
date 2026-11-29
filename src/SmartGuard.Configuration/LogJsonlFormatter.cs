@@ -53,7 +53,7 @@ public static class LogJsonlFormatter
       logEvent = parsed;
       return true;
     }
-    catch (JsonException)
+    catch (Exception ex) when (ex is JsonException or FormatException or OverflowException)
     {
       return false;
     }
@@ -67,7 +67,8 @@ public static class LogJsonlFormatter
 
     if (!root.TryGetProperty("schemaVersion", out var schemaVersionElement)
         || schemaVersionElement.ValueKind != JsonValueKind.Number
-        || schemaVersionElement.GetInt32() != LogEvent.CurrentSchemaVersion)
+        || !schemaVersionElement.TryGetInt32(out var schemaVersion)
+        || schemaVersion != LogEvent.CurrentSchemaVersion)
       return false;
 
     if (!root.TryGetProperty("eventId", out var eventIdElement)
@@ -223,6 +224,6 @@ public static class LogJsonlFormatter
   {
     if (!root.TryGetProperty(propertyName, out var element) || element.ValueKind != JsonValueKind.Number)
       return null;
-    return element.GetInt32();
+    return element.TryGetInt32(out var value) ? value : null;
   }
 }

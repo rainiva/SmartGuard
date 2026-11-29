@@ -31,16 +31,25 @@ public static class LogFallbackChain
   public static LogBatchWriteResult WriteBatch(string fallbackLogPath,
     IReadOnlyList<LogEvent> events, bool primaryAttemptFailed)
   {
-    var selected = SupplementalLogPolicy.SelectBatch(events.Select(LogJsonlFormatter.FormatLine).ToArray());
+    var formatted = new List<string>(events.Count);
+    foreach (var item in events)
+    {
+      try { formatted.Add(LogJsonlFormatter.FormatLine(item)); }
+      catch { /* Isolate a single unformattable event so sibling records still fall back. */ }
+    }
+    if (formatted.Count == 0)
+      return new(0, 0, events.Count, primaryAttemptFailed);
+
+    var selected = SupplementalLogPolicy.SelectBatch(formatted);
     try
     {
-      if (SmartGuardLogWriter.TryAppendSupplementalLines(fallbackLogPath, selected.Lines))
+      if (SmartGuardLogWriter.TryAppendPreselectedSupplementalLines(fallbackLogPath, selected.Lines))
         return new(0, selected.OriginalCount, events.Count - selected.OriginalCount, primaryAttemptFailed);
     }
     catch { /* Try the last existing sink, once for the whole batch. */ }
     try
     {
-      if (SmartGuardLogWriter.TryAppendSupplementalLines(EffectiveEmergencyLogFile, selected.Lines, emergency: true))
+      if (SmartGuardLogWriter.TryAppendPreselectedSupplementalLines(EffectiveEmergencyLogFile, selected.Lines, emergency: true))
         return new(0, selected.OriginalCount, events.Count - selected.OriginalCount, primaryAttemptFailed);
     }
     catch { /* No confirmed destination; the consumer reports the loss. */ }

@@ -89,4 +89,29 @@ public class GuardianIterationTimingTests
       try { Directory.Delete(dir, true); } catch { }
     }
   }
+
+  [Fact]
+  public void ResolveWaitSeconds_clamps_huge_check_interval_to_safe_upper_bound()
+  {
+    var dir = Path.Combine(Path.GetTempPath(), "SmartGuardLoopTimingMax_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    var path = Path.Combine(dir, "SmartGuard.config.json");
+    var repository = new GuardConfigRepository(path);
+
+    try
+    {
+      File.WriteAllText(path, """
+          {
+            "CheckIntervalSec": 999999999
+          }
+          """);
+
+      GuardianIterationTiming.ResolveWaitSeconds(repository, dir)
+        .Should().Be(3600);
+    }
+    finally
+    {
+      try { Directory.Delete(dir, true); } catch { }
+    }
+  }
 }

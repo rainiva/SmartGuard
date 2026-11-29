@@ -132,7 +132,7 @@ public class StructuredEngineLoggingTests
       logEvent.Should().NotBeNull();
       logEvent!.EventName.Should().Be(EventNameRegistry.PowerSourceChanged);
       logEvent.Channel.Should().Be(LogChannelRegistry.Power);
-      logEvent.Message.Should().Contain("插电");
+      logEvent.Message.Should().Contain("已接通电源");
       logEvent.Properties[LogEventOutcome.PropertyName].GetString()
         .Should().Be(LogEventOutcome.Handled);
     }

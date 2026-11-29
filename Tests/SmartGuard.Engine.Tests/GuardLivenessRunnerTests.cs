@@ -71,12 +71,19 @@ public sealed class GuardLivenessRunnerTests
     h.Status().guardHealth!.Code.Should().Be(GuardHealthCodes.Healthy);
     h.Count(EventNameRegistry.GuardStalled).Should().Be(0);
 
+    // 跨过 10 分钟阈值：当轮发布停工状态、1 条警告与 1 条停工通知（60 秒保留期内可见）
+    await h.RoundsAsync(Round);
+    var entered = h.Status();
+    entered.guardHealth!.Code.Should().Be(GuardHealthCodes.Stalled);
+    entered.guardHealth.LastFailureKind.Should().Be(GuardHealthCodes.FailureKinds.CallPending);
+    entered.guardReason.Should().Be(GuardStatusCodes.Reasons.ProbeFailed);
+    entered.notificationEvent!.kind.Should().Be(NotificationKinds.GuardStalled);
+
+    // 继续停工 2 分钟（超过 60 秒通知保留期）：保持停工态、不重复记警告、通知按保留期正常清除
     await h.RoundsAsync(TimeSpan.FromMinutes(2));
     var status = h.Status();
     status.guardHealth!.Code.Should().Be(GuardHealthCodes.Stalled);
-    status.guardHealth.LastFailureKind.Should().Be(GuardHealthCodes.FailureKinds.CallPending);
-    status.guardReason.Should().Be(GuardStatusCodes.Reasons.ProbeFailed);
-    status.notificationEvent!.kind.Should().Be(NotificationKinds.GuardStalled);
+    status.notificationEvent.Should().BeNull("停工通知在 60 秒保留期结束后应按单调时钟正常清除");
     h.Count(EventNameRegistry.GuardStalled).Should().Be(1, "one stall is logged once");
     h.Events.Single(e => e.Name == EventNameRegistry.GuardStalled).Properties!["lastFailureKind"].GetString()
       .Should().Be(GuardHealthCodes.FailureKinds.CallPending);
@@ -121,4 +128,66 @@ public sealed class GuardLivenessRunnerTests
     EventNameRegistry.IsRegistered(eventName).Should().BeTrue();
     LogEventChannels.ForEventName(eventName).Should().Be(LogChannelRegistry.Recovery);
   }
+
+  [Fact]
+  public Task Stall_notification_uses_runner_monotonic_clock_across_wall_clock_offsets() => InFakeNative(async () =>
+  {
+    // 1) 模拟 UTC- 时区或时钟大幅领先：Clock 远超本机 DateTime.Now，如果停工通知误用 DateTime.Now，
+    //    同一轮随后的 Advance(..., MonotonicNow(time)) 会当场判定过期把告警清空。
+    using (var ahead = new Harness())
+    {
+      ahead.Clock.SetUtcNow(DateTimeOffset.UtcNow.AddHours(10));
+      // 先创建使用新基准时间的 runner
+      var aheadRunner = new GuardianIterationRunner(new IdleTracker(ahead.Clock), new BrightnessService(),
+        new StatusPublisher(ahead.StatusPath, ahead.Clock),
+        () => GuardConfigReadResult.FromConfig(ahead.Config),
+        (_, _, _, eventName, properties, _) => { ahead.Events.Add((eventName, properties)); return GuardianLogWriteResult.AcceptedByPipeline; },
+        _ => { }, () => true, new HeartbeatSchedule(ahead.Clock), readIdleSeconds: () => 0,
+        readBatteryInfo: _ => (90, true),
+        readCurrentPlan: () => new(false, null, PowerPlanFailureKind.CallPending, ""),
+        readBrightness: () => 50, timeProvider: ahead.Clock,
+        applyPlan: (_, _) => throw new InvalidOperationException("Fixture forbids physical plan writes"));
+
+      var state = new GuardianLoopIterationState { PlanCatalog = new Dictionary<Guid, string>() };
+      await aheadRunner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+      for (var elapsed = TimeSpan.Zero; elapsed < GuardLivenessTracker.Threshold + Round; elapsed += Round)
+      {
+        ahead.Clock.Advance(Round);
+        await aheadRunner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+      }
+
+      ahead.Status().notificationEvent.Should().NotBeNull("停工通知不得因墙钟与单调时钟偏差在同轮被清空");
+      ahead.Status().notificationEvent!.kind.Should().Be(NotificationKinds.GuardStalled);
+    }
+
+    // 2) 模拟 UTC+ 时区（如 UTC+8）：Clock 滞后本机 DateTime.Now，停工通知必须在 60 秒单调保留后按时清除，不得滞留数小时。
+    using (var behind = new Harness())
+    {
+      behind.Clock.SetUtcNow(DateTimeOffset.UtcNow.AddHours(-8));
+      var behindRunner = new GuardianIterationRunner(new IdleTracker(behind.Clock), new BrightnessService(),
+        new StatusPublisher(behind.StatusPath, behind.Clock),
+        () => GuardConfigReadResult.FromConfig(behind.Config),
+        (_, _, _, eventName, properties, _) => { behind.Events.Add((eventName, properties)); return GuardianLogWriteResult.AcceptedByPipeline; },
+        _ => { }, () => true, new HeartbeatSchedule(behind.Clock), readIdleSeconds: () => 0,
+        readBatteryInfo: _ => (90, true),
+        readCurrentPlan: () => new(false, null, PowerPlanFailureKind.CallPending, ""),
+        readBrightness: () => 50, timeProvider: behind.Clock,
+        applyPlan: (_, _) => throw new InvalidOperationException("Fixture forbids physical plan writes"));
+
+      var state = new GuardianLoopIterationState { PlanCatalog = new Dictionary<Guid, string>() };
+      await behindRunner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+      for (var elapsed = TimeSpan.Zero; elapsed < GuardLivenessTracker.Threshold + Round; elapsed += Round)
+      {
+        behind.Clock.Advance(Round);
+        await behindRunner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+      }
+
+      behind.Status().notificationEvent!.kind.Should().Be(NotificationKinds.GuardStalled);
+
+      // 再过 65 秒（超过 60 秒保留期）：停工通知必须正常过期清除
+      behind.Clock.Advance(TimeSpan.FromSeconds(65));
+      await behindRunner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+      behind.Status().notificationEvent.Should().BeNull("停工通知保留期必须严格遵循 60 秒单调时间，不得因时区滞留 8 小时");
+    }
+  });
 }

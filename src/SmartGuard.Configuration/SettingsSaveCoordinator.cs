@@ -9,7 +9,7 @@ public static class SettingsSaveCoordinator
     var pauseMsg = PauseGuardMessages.GetLogMessage(previous.Paused, newConfig.Paused);
     try
     {
-      repository.Save(newConfig);
+      repository.SavePreservingUnchangedExternalFields(newConfig, previous);
     }
     catch
     {
@@ -17,14 +17,17 @@ public static class SettingsSaveCoordinator
       throw;
     }
     if (pauseMsg is not null)
-      repository.AppendInfoLog(pauseMsg + "，已保存", root, SmartGuardPaths.StartupLogFile(root));
+      repository.AppendInfoLog(pauseMsg + "（配置已保存）", root, SmartGuardPaths.StartupLogFile(root));
 
     var oldPaths = GuardConfigValidator.NormalizeProgramPaths(previous.ForegroundProgramPaths);
     var newPaths = GuardConfigValidator.NormalizeProgramPaths(newConfig.ForegroundProgramPaths);
     if (previous.ForegroundRestrictionEnabled != newConfig.ForegroundRestrictionEnabled
       || previous.ForegroundObservationSec != newConfig.ForegroundObservationSec
       || !oldPaths.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(newPaths))
-      repository.AppendInfoLog($"程序规则已保存：{(newConfig.ForegroundRestrictionEnabled ? "仅在名单程序位于前台时自动调整" : "按使用情况自动调整，不限制程序")}。名单 {newPaths.Count} 项，退出观察时间 {newConfig.ForegroundObservationSec} 秒。",
+      repository.AppendInfoLog(
+        newConfig.ForegroundRestrictionEnabled
+          ? $"规则已保存：仅在名单程序前台时自动调整（{newPaths.Count} 个程序，退出观察 {newConfig.ForegroundObservationSec} 秒）"
+          : $"规则已保存：不限程序，按使用情况自动调整（退出观察 {newConfig.ForegroundObservationSec} 秒）",
         root, SmartGuardPaths.StartupLogFile(root));
 
     if (AutoStartService.NeedsUpdate(newConfig.AutoStartEnabled, previous.AutoStartEnabled))

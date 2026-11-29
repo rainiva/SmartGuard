@@ -87,6 +87,79 @@ public class GuardianCycleTimestampTests
     rig.Full.Should().Be(2);
   }
 
+  [Fact]
+  public async Task Forced_recovery_directive_runs_full_evaluation_before_periodic_deadline_without_power_wake()
+  {
+    using var rig = new Rig(10_000_000);
+    await rig.Coordinator.RunCycleAsync(new PowerLifecycleStateMachine().TakeDirective(), 60, CancellationToken.None);
+    rig.Full.Should().Be(1);
+
+    rig.Time.Advance(TimeSpan.FromSeconds(30));
+    var forcedDirective = new PowerLifecycleDirective(
+      PowerLifecyclePhase.ResumeStabilizing,
+      RunIteration: true,
+      AllowPolicyMutation: false,
+      ResetIdleEpoch: true,
+      ForcePowerRefresh: true,
+      AbsorbCurrentPlanAsBaseline: true,
+      TransitionsToLog: Array.Empty<PowerLifecycleSignal>(),
+      RecoveryForced: true,
+      TransitionOverflowed: false,
+      ReevaluateAfter: TimeSpan.FromSeconds(5));
+
+    // Periodic deadline is still 30s away and no HandlePowerEvent set _powerWakePending.
+    await rig.Coordinator.RunCycleAsync(forcedDirective, 60, CancellationToken.None);
+
+    rig.Full.Should().Be(2,
+      "forced recovery directives carry one-shot ResetIdleEpoch/AbsorbCurrentPlanAsBaseline flags that must not be dropped");
+  }
+
+  [Fact]
+  public async Task Runner_publishes_status_and_preserves_liveness_when_idle_api_throws_win32_exception()
+  {
+    var dir = Path.Combine(Path.GetTempPath(), "SmartGuardIdleWin32_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    var statusPath = Path.Combine(dir, "SmartGuard.status.json");
+    try
+    {
+      var time = new ManualTimeProvider();
+      var config = GuardConfig.CreateDefault(dir);
+      config.Paused = true;
+      var idleTracker = new IdleTracker(time);
+      var publisher = new StatusPublisher(statusPath, time);
+      var state = new GuardianLoopIterationState
+      {
+        PlanCatalog = new Dictionary<Guid, string> { [config.BalancedPlanGuid] = "平衡" },
+      };
+      var runner = new GuardianIterationRunner(
+        idleTracker,
+        new BrightnessService(),
+        publisher,
+        () => GuardConfigReadResult.FromConfig(config),
+        (_, _, _, _, _, _) => GuardianLogWriteResult.AcceptedByPipeline,
+        _ => { },
+        () => false,
+        new HeartbeatSchedule(time),
+        readIdleSeconds: () => throw new System.ComponentModel.Win32Exception(5, "Access denied on secure desktop"),
+        readBatteryInfo: _ => (80, true),
+        readCurrentPlan: () => new PowerPlanProbeResult(true, new PowerSchemeInfo(config.BalancedPlanGuid, "平衡"), PowerPlanFailureKind.None, string.Empty),
+        timeProvider: time,
+        readBrightness: () => 50);
+
+      Func<Task> act = () => runner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+      await act.Should().NotThrowAsync("a transient Win32Exception from GetLastInputInfo must not abort the guard round");
+
+      var published = StatusJsonReader.TryRead(statusPath);
+      published.Should().NotBeNull("status.json must still be published when GetLastInputInfo fails");
+      published!.currentPlanGUID.Should().Be(config.BalancedPlanGuid.ToString());
+      published.idleSeconds.Should().Be(0);
+    }
+    finally
+    {
+      Directory.Delete(dir, true);
+    }
+  }
+
   private sealed class Clock(long frequency) : TimeProvider
   {
     private long _timestamp;

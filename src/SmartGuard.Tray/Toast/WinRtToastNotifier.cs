@@ -6,6 +6,9 @@ namespace SmartGuard.Tray.Toast;
 
 public sealed class WinRtToastNotifier : IToastNotifier
 {
+  internal static string NormalizeTag(string tag)
+    => string.IsNullOrEmpty(tag) || tag.Length <= 16 ? (tag ?? string.Empty) : tag[..16];
+
   public bool TryShow(string title, string body, string tag)
   {
     if (string.IsNullOrWhiteSpace(title)) return false;
@@ -14,7 +17,7 @@ public sealed class WinRtToastNotifier : IToastNotifier
       var xml = ToastNotificationXmlBuilder.Build(title, body);
       var doc = new XmlDocument();
       doc.LoadXml(xml);
-      var toast = new ToastNotification(doc) { Tag = tag };
+      var toast = new ToastNotification(doc) { Tag = NormalizeTag(tag) };
       var notifier = ToastNotificationManager.CreateToastNotifier(SmartGuardToastAppId.AppId);
       notifier.Show(toast);
       return true;

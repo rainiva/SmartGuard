@@ -47,7 +47,7 @@ public class FinalBrightnessObservationTests
       status.brightness.Should().Be(observed, "a prior 50% observation cannot replace the actual final readback");
       var heartbeat = events.Single(x => x.Name == EventNameRegistry.HeartbeatTick).Message;
       if (observed >= 0) heartbeat.Should().Contain("40%").And.NotContain("50%");
-      else heartbeat.Should().Contain("无法读取亮度").And.NotContain("50%");
+      else heartbeat.Should().Contain("亮度未知").And.NotContain("50%");
       status.notificationEvent!.body.Should().NotContain("-1%");
       if (observed >= 0) status.notificationEvent.body.Should().Contain("40%");
       else status.notificationEvent.body.Should().Contain("尚未确认");

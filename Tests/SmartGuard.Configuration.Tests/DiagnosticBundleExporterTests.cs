@@ -420,6 +420,79 @@ public class DiagnosticBundleExporterTests
   }
 
   [Fact]
+  public async Task ExportAsync_retries_a_transiently_held_destination_and_then_replaces_it()
+  {
+    // 杀软/索引扫描会短暂独占刚写好的文件。首次发布时测试独占目标文件，第二次发布前释放：
+    // 发布必须有界重试后成功，而不是把瞬态占用当成导出失败。
+    var dir = CreateTempDir();
+    var zipPath = Path.Combine(dir, "bundle.zip");
+    File.WriteAllText(zipPath, "ORIGINAL");
+    FileStream? holder = null;
+    var attempts = new List<int>();
+    DiagnosticBundleExporter.UseBeforePublishAttemptForTests(attempt =>
+    {
+      attempts.Add(attempt);
+      if (attempt == 0) holder = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.None);
+      else { holder?.Dispose(); holder = null; }
+    });
+    try
+    {
+      WriteMinimalInstallTree(dir);
+      var request = BuildRequest(dir, zipPath, new FakeLogEventSource(CreateSampleEvents()),
+        DiagnosticBundleScope.FullAvailableHistory, overwriteExisting: true);
+
+      await DiagnosticBundleExporter.ExportAsync(request);
+
+      attempts.Should().Equal(0, 1);
+      using var archive = ZipFile.OpenRead(zipPath);
+      archive.Entries.Should().Contain(e => e.FullName.Replace('\\', '/') == "manifest.json");
+      Directory.GetFiles(dir, "*.tmp-*").Should().BeEmpty("neither the temp bundle nor a recovery backup may be left behind");
+    }
+    finally
+    {
+      DiagnosticBundleExporter.UseBeforePublishAttemptForTests(null);
+      holder?.Dispose();
+      Directory.Delete(dir, recursive: true);
+    }
+  }
+
+  [Fact]
+  public async Task ExportAsync_gives_up_on_a_persistently_held_destination_and_keeps_it_intact()
+  {
+    var dir = CreateTempDir();
+    var zipPath = Path.Combine(dir, "bundle.zip");
+    File.WriteAllText(zipPath, "ORIGINAL");
+    FileStream? holder = null;
+    var attempts = 0;
+    DiagnosticBundleExporter.UseBeforePublishAttemptForTests(_ =>
+    {
+      attempts++;
+      holder ??= new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+    });
+    try
+    {
+      WriteMinimalInstallTree(dir);
+      var request = BuildRequest(dir, zipPath, new FakeLogEventSource(CreateSampleEvents()),
+        DiagnosticBundleScope.FullAvailableHistory, overwriteExisting: true);
+
+      var export = () => DiagnosticBundleExporter.ExportAsync(request);
+      await export.Should().ThrowAsync<IOException>();
+
+      attempts.Should().Be(5, "one attempt plus a bounded number of retries");
+      holder!.Dispose();
+      holder = null;
+      File.ReadAllText(zipPath).Should().Be("ORIGINAL", "a failed publication never damages the existing destination");
+      Directory.GetFiles(dir, "*.tmp-*").Should().BeEmpty();
+    }
+    finally
+    {
+      DiagnosticBundleExporter.UseBeforePublishAttemptForTests(null);
+      holder?.Dispose();
+      Directory.Delete(dir, recursive: true);
+    }
+  }
+
+  [Fact]
   public async Task ExportAsync_cancel_deletes_temp_zip_and_preserves_existing_target()
   {
     var dir = CreateTempDir();

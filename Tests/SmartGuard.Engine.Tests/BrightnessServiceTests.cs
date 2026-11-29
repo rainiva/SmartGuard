@@ -26,25 +26,35 @@ public class BrightnessServiceTests
   [Fact]
   public async Task Restore_total_budget_stops_further_attempts_and_reports_degradation()
   {
-    var calls = 0;
+    // 总预算、重试间隔与耗时统计都走注入时钟：由测试推进时间，结果与机器负载无关、可精确断言。
+    var clock = new SmartGuard.Configuration.Tests.ManualTimerTimeProvider();
+    var calls = new List<string>();
     var events = new List<WmiProbeObservation>();
     var service = new BrightnessService(new WmiProbeProcess((_, args, _, _) =>
-    { calls++; return Task.FromResult(new PowerCfgCommandResult(true, false, 0,
-        args.Contains("brightness-write") ? "SGWMI1|write|ok" : "SGWMI1|brightness|10", "")); }, observe: events.Add));
-    Assert.Equal(-1, await service.RestoreWithRetryAsync(50, 5, 1000).WaitAsync(TimeSpan.FromSeconds(4)));
-    Assert.InRange(calls, 1, 6);
-    // Deadline delivery can race a completed child reply. Its cancellation
-    // record is valid evidence alongside the single restore-budget record.
-    var restore = Assert.Single(events, e => e.Operation == "brightness-restore");
-    Assert.Equal("budget-exhausted", restore.FailureKind);
-    Assert.Equal(3000, restore.BudgetMilliseconds);
-    var cancelled = events.Where(e => e.Operation != "brightness-restore").ToArray();
-    Assert.InRange(cancelled.Length, 0, 1);
-    Assert.All(cancelled, e =>
     {
-      Assert.Contains(e.Operation, new[] { "brightness-read", "brightness-write" });
-      Assert.Equal("cancelled", e.FailureKind);
-    });
+      lock (calls) calls.Add(args.Contains("brightness-write") ? "write" : "read");
+      return Task.FromResult(new PowerCfgCommandResult(true, false, 0,
+        args.Contains("brightness-write") ? "SGWMI1|write|ok" : "SGWMI1|brightness|10", ""));
+    }, observe: events.Add), clock);
+
+    var restore = service.RestoreWithRetryAsync(50, 5, 1000);
+    var hangGuard = TimeSpan.FromSeconds(30);
+    for (var second = 1; second <= 3; second++)
+    {
+      // 等待服务进入本轮间隔（总预算定时器 + 间隔定时器均已登记）后再推进 1 秒。
+      SpinWait.SpinUntil(() => clock.ActiveTimerCount == 2, hangGuard).Should().BeTrue();
+      clock.Advance(TimeSpan.FromSeconds(1));
+    }
+
+    Assert.Equal(-1, await restore.WaitAsync(hangGuard));
+    // 第 3 次写入后的间隔在 3000ms 处被总预算截断：不再读取，也不再开始第 4 次写入。
+    Assert.Equal(new[] { "write", "read", "write", "read", "write" }, calls);
+    var budget = Assert.Single(events);
+    Assert.Equal("brightness-restore", budget.Operation);
+    Assert.Equal("budget-exhausted", budget.FailureKind);
+    Assert.Equal(3000, budget.BudgetMilliseconds);
+    Assert.Equal(3000, budget.ElapsedMilliseconds);
+    Assert.Equal(0, clock.ActiveTimerCount);
   }
 
   [Fact]
@@ -61,19 +71,32 @@ public class BrightnessServiceTests
   [Fact]
   public async Task Restore_budget_also_bounds_an_executor_that_ignores_cancellation()
   {
+    // 第二次调用的执行者永不返回、也不理会取消。确认它已进入后再推进总预算，结果不取决于真实耗时。
+    var clock = new SmartGuard.Configuration.Tests.ManualTimerTimeProvider();
     var calls = 0;
     var events = new List<WmiProbeObservation>();
+    using var secondEntered = new ManualResetEventSlim();
     var never = new TaskCompletionSource<PowerCfgCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-    var service = new BrightnessService(new WmiProbeProcess(async (_, _, _, _) =>
+    var service = new BrightnessService(new WmiProbeProcess((_, _, _, _) =>
     {
-      if (Interlocked.Increment(ref calls) != 1) return await never.Task;
-      await Task.Delay(1500);
-      return new PowerCfgCommandResult(true, false, 0, "SGWMI1|write|ok", "");
-    }, observe: events.Add));
-    Assert.Equal(-1, await Task.Run(() => service.RestoreWithRetryAsync(50, 5, 0)).WaitAsync(TimeSpan.FromMilliseconds(3700)));
+      if (Interlocked.Increment(ref calls) == 1)
+        return Task.FromResult(new PowerCfgCommandResult(true, false, 0, "SGWMI1|write|ok", ""));
+      secondEntered.Set();
+      return never.Task;
+    }, observe: events.Add), clock);
+
+    // 探针调用是同步阻塞的，恢复流程须在独立线程上运行，测试线程才能推进时钟。
+    var restore = Task.Run(() => service.RestoreWithRetryAsync(50, 5, 0));
+    var hangGuard = TimeSpan.FromSeconds(30);
+    secondEntered.Wait(hangGuard).Should().BeTrue();
+    clock.Advance(TimeSpan.FromSeconds(3));
+
+    Assert.Equal(-1, await restore.WaitAsync(hangGuard));
     Assert.Equal(2, calls);
-    Assert.Contains(events, e => e.Operation == "brightness-restore" && e.FailureKind == "budget-exhausted");
-    Assert.False(events.Single(e => e.Operation == "brightness-restore").TerminationConfirmed);
+    var budget = Assert.Single(events, e => e.Operation == "brightness-restore");
+    Assert.Equal("budget-exhausted", budget.FailureKind);
+    Assert.Equal(3000, budget.ElapsedMilliseconds);
+    Assert.False(budget.TerminationConfirmed);
   }
 
   [Fact]

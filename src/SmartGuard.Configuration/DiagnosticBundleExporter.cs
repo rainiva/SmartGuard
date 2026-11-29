@@ -92,7 +92,8 @@ public static partial class DiagnosticBundleExporter
       }
 
       cancellationToken.ThrowIfCancellationRequested();
-      PublishBundle(tempPath, request.DestinationZipPath, request.OverwriteExisting);
+      await PublishBundleAsync(tempPath, request.DestinationZipPath, request.OverwriteExisting, cancellationToken)
+        .ConfigureAwait(false);
       // Publication is the commit point. A failed progress observer or backup
       // cleanup cannot turn a committed file into an apparent export failure.
       try { progress?.Report(new DiagnosticBundleProgress("complete", 4, 4)); } catch { }

@@ -27,8 +27,8 @@ internal sealed class ForegroundEventListener : IDisposable
 
   private const uint InfiniteTimeoutMs = 0xFFFFFFFF;
   private const int WaitObject0 = 0;
-  // QS_ALLPOSTMESSAGE（0x0400 是 QS_RAWINPUT，不能唤醒普通投递消息）。
-  private const uint QsAllPosted = 0x0100;
+  // QS_ALLINPUT (0x04FF)：覆盖投递与发送消息，避免系统广播或跨线程钩子消息漏唤醒。
+  private const uint QsAllInput = 0x04FF;
   private const uint MwmoInputAvailable = 0x0004;
   private const uint PmRemove = 0x0001;
   private const int WmQuit = 0x0012;
@@ -46,7 +46,8 @@ internal sealed class ForegroundEventListener : IDisposable
   private Thread? _thread;
   private IntPtr _hookHandle;
   private int _stopped;
-  private bool _disposed;
+  private int _stopEventDisposed;
+  private int _disposed;
   private volatile bool _healthy;
   private volatile string? _lastFailure;
 
@@ -84,7 +85,7 @@ internal sealed class ForegroundEventListener : IDisposable
   /// <summary>启动监听线程（幂等；线程已退出后可经 Stop→Start 生命周期重建）。</summary>
   public void Start()
   {
-    ObjectDisposedException.ThrowIf(_disposed, this);
+    ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
     lock (_gate)
     {
       if (_thread is { IsAlive: true })
@@ -113,7 +114,7 @@ internal sealed class ForegroundEventListener : IDisposable
     lock (_gate)
     {
       Volatile.Write(ref _stopped, 1);
-      _stopEvent.Set();
+      try { _stopEvent.Set(); } catch (ObjectDisposedException) { }
       if (_thread is { IsAlive: true } && !_thread.Join(StopJoinTimeout))
         _lastFailure = "前台监听线程未在期限内退出";
       _healthy = false;
@@ -122,15 +123,23 @@ internal sealed class ForegroundEventListener : IDisposable
 
   public void Dispose()
   {
-    lock (_gate)
-    {
-      if (_disposed)
-        return;
-      _disposed = true;
-    }
+    if (Interlocked.Exchange(ref _disposed, 1) != 0)
+      return;
 
     Stop();
-    _stopEvent.Dispose();
+    // 仅在监听线程未运行或已退出时立即释放 _stopEvent；若 Join 超时线程仍存活，由 ThreadMain.finally 负责释放。
+    bool threadStillAlive;
+    lock (_gate) threadStillAlive = _thread is { IsAlive: true };
+    if (!threadStillAlive)
+      DisposeStopEventOnce();
+  }
+
+  private void DisposeStopEventOnce()
+  {
+    if (Interlocked.Exchange(ref _stopEventDisposed, 1) == 0)
+    {
+      try { _stopEvent.Dispose(); } catch { }
+    }
   }
 
   private void ThreadMain()
@@ -169,6 +178,9 @@ internal sealed class ForegroundEventListener : IDisposable
         }
         Volatile.Write(ref _hookHandle, IntPtr.Zero);
       }
+
+      if (Volatile.Read(ref _disposed) != 0)
+        DisposeStopEventOnce();
     }
   }
 
@@ -184,34 +196,52 @@ internal sealed class ForegroundEventListener : IDisposable
     if (Volatile.Read(ref _stopped) != 0)
       return;
 
-    _onForegroundSignal();
+    try
+    {
+      _onForegroundSignal();
+    }
+    catch
+    {
+      // 原生 WinEvent 回调边界禁止托管异常逃逸。
+    }
   }
 
   /// <summary>
-  /// 默认阻塞消息泵：等待“停止事件或已投递消息”，消息到达时经 PeekMessage 泵出
+  /// 默认阻塞消息泵：等待“停止事件或输入/投递消息”，消息到达时经 PeekMessage 泵出
   /// （out-of-context hook 回调借此在注册线程上执行），停止事件或 WM_QUIT 时受控返回。
   /// </summary>
   private static bool PumpUntilStopViaWin32(WaitHandle stopHandle)
   {
-    var handles = new[] { stopHandle.SafeWaitHandle.DangerousGetHandle() };
-    while (true)
+    var safeHandle = stopHandle.SafeWaitHandle;
+    var addedRef = false;
+    try
     {
-      var wait = MsgWaitForMultipleObjectsEx(1, handles, InfiniteTimeoutMs, QsAllPosted, MwmoInputAvailable);
-      if (wait == WaitObject0)
-        return true;
-      if (wait == WaitFailed)
-        return false;
-
-      while (PeekMessage(out var message, IntPtr.Zero, 0, 0, PmRemove))
+      safeHandle.DangerousAddRef(ref addedRef);
+      var handles = new[] { safeHandle.DangerousGetHandle() };
+      while (true)
       {
-        if (message.Message == WmQuit)
+        var wait = MsgWaitForMultipleObjectsEx(1, handles, InfiniteTimeoutMs, QsAllInput, MwmoInputAvailable);
+        if (wait == WaitObject0)
           return true;
-        _ = TranslateMessage(ref message);
-        _ = DispatchMessage(ref message);
-      }
+        if (wait == WaitFailed)
+          return false;
 
-      if (stopHandle.WaitOne(0))
-        return true;
+        while (PeekMessage(out var message, IntPtr.Zero, 0, 0, PmRemove))
+        {
+          if (message.Message == WmQuit)
+            return stopHandle.WaitOne(0);
+          _ = TranslateMessage(ref message);
+          _ = DispatchMessage(ref message);
+        }
+
+        if (stopHandle.WaitOne(0))
+          return true;
+      }
+    }
+    finally
+    {
+      if (addedRef)
+        safeHandle.DangerousRelease();
     }
   }
 
@@ -259,6 +289,7 @@ internal sealed class ForegroundEventListener : IDisposable
     public IntPtr WParam;
     public IntPtr LParam;
     public uint Time;
-    public IntPtr Point;
+    public int PointX;
+    public int PointY;
   }
 }

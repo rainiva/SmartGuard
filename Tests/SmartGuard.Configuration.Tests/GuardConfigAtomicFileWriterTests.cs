@@ -43,4 +43,28 @@ public class GuardConfigAtomicFileWriterTests
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [Fact]
+    public void WriteAllText_cleans_up_temp_file_when_publication_fails()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "SmartGuardAtomicCleanup_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "SmartGuard.config.json");
+
+        try
+        {
+            File.WriteAllText(path, "{\"CheckIntervalSec\": 15}");
+            GuardConfigAtomicFileWriter.BeforeMoveForTests = (_, _) => throw new IOException("simulated failure");
+
+            Action write = () => GuardConfigAtomicFileWriter.WriteAllText(path, "{\"CheckIntervalSec\": 20}");
+            write.Should().Throw<IOException>();
+            File.Exists(path + ".tmp").Should().BeFalse("failed atomic write must clean up its staged temp file");
+            File.ReadAllText(path).Should().Contain("15");
+        }
+        finally
+        {
+            GuardConfigAtomicFileWriter.BeforeMoveForTests = null;
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

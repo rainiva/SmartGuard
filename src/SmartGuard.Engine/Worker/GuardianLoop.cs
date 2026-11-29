@@ -11,7 +11,7 @@ public sealed partial class GuardianLoop
   private readonly string _configPath;
   private readonly string _initMarkerPath;
   private readonly string _fallbackLogPath;
-  private readonly IdleTracker _idleTracker = new();
+  private readonly IdleTracker _idleTracker;
   private readonly BrightnessService _brightness;
   private readonly WmiProbeProcess _nativeProbe;
   private readonly LogDeduplicationFilter _deduplication = new(threshold: 5);
@@ -26,7 +26,7 @@ public sealed partial class GuardianLoop
   private readonly LogPipeline _logPipeline;
   private readonly LogConsumerRecovery _consumerRecovery;
   private readonly LogPipelineHealth _pipelineHealth = new();
-  private readonly HeartbeatSchedule _heartbeatSchedule = new();
+  private readonly HeartbeatSchedule _heartbeatSchedule;
   private readonly PowerSourceTransitionTracker _powerSourceTransitions = new();
   private readonly PowerLifecycleStateMachine _powerLifecycle = new();
   private readonly LogPipelineOptions _logOptions = new();
@@ -59,6 +59,8 @@ public sealed partial class GuardianLoop
   {
     _rootPath = rootPath;
     _observationTime = timeProvider ?? TimeProvider.System;
+    _idleTracker = new IdleTracker(_observationTime);
+    _heartbeatSchedule = new HeartbeatSchedule(_observationTime);
     // Isolated internal harnesses default to their own startup path, so they
     // never maintain the signed-in user's process-wide crash files.
     _supplementalMaintenancePaths = supplementalMaintenancePaths ?? [fallbackLogPath];
@@ -73,7 +75,7 @@ public sealed partial class GuardianLoop
     _consumerRecovery = new LogConsumerRecovery(new LogRecoveryStateMachine(timeProvider: timeProvider));
     _powerCfgBrightnessSupported = powerCfgBrightnessSupported;
     _firstRunInitializer = new GuardianFirstRunInitializer(_initMarkerPath, _brightness, (c, l, m) => WriteLog(c, l, m, EventNameRegistry.AppStarted));
-    _exceptionStormHandler = new GuardianExceptionStormHandler(_iterationState, (c, l, m) => WriteLog(c, l, m, EventNameRegistry.IterationError));
+    _exceptionStormHandler = new GuardianExceptionStormHandler(_iterationState, (c, l, m) => WriteLog(c, l, m, EventNameRegistry.IterationError), _observationTime);
     _iterationRunner = new GuardianIterationRunner(
       _idleTracker,
       _brightness,
@@ -111,8 +113,10 @@ public sealed partial class GuardianLoop
 
   // Single startup entry: probes the brightness capability the runner reads and performs the
   // one-time first-run alignment when the marker is absent.
-  internal void RunStartupInitialization(GuardConfig config)
-    => _firstRunInitializer.InitializeIfNeeded(config, ref _powerCfgBrightnessSupported);
+  internal void RunStartupInitialization(GuardConfig? config)
+  {
+    if (config is not null) _firstRunInitializer.InitializeIfNeeded(config, ref _powerCfgBrightnessSupported);
+  }
 
   public async Task RunAsync(CancellationToken cancellationToken = default)
   {
@@ -122,30 +126,30 @@ public sealed partial class GuardianLoop
     {
       EnsureConfigExists();
       var config = LoadConfig();
-      WriteLog(config, LogLevel.Info, "SmartGuard Engine 启动", EventNameRegistry.AppStarted);
+      WriteLog(config, LogLevel.Info, "守护服务已启动", EventNameRegistry.AppStarted);
       // Before the guardian loop and before power notifications: no concurrent round exists yet.
       RunStartupInitialization(config);
 
       using var powerListener = PowerEventWakeListener.Create(HandlePowerEvent);
       var powerFailureReported = !powerListener.IsEnabled;
       if (!powerListener.IsEnabled)
-        WriteLog(config, LogLevel.Warn, $"电源事件监听不可用：{powerListener.FailureReason}，将仅按轮询间隔工作", EventNameRegistry.AppStarted);
+        WriteLog(config, LogLevel.Warn, $"电源事件监听不可用（{powerListener.FailureReason}），将改为定时轮询", EventNameRegistry.AppStarted);
 
       while (!cancellationToken.IsCancellationRequested)
       {
         if (!powerListener.IsEnabled && !powerFailureReported)
         {
           powerFailureReported = true;
-          WriteLog(config, LogLevel.Warn, $"电源事件监听已失效：{powerListener.FailureReason}", EventNameRegistry.AppStarted);
+          WriteLog(null, LogLevel.Warn, $"电源事件监听已失效（{powerListener.FailureReason}）", EventNameRegistry.AppStarted);
         }
         _deduplication.Reset();
         SyncForegroundSubscription();
         var directive = _powerLifecycle.TakeDirective();
-        WriteLifecycleTransitions(config, directive.TransitionsToLog);
+        WriteLifecycleTransitions(null, directive.TransitionsToLog);
         if (directive.TransitionOverflowed)
-          WriteLog(config, LogLevel.Warn, "电源生命周期转换队列已溢出，已丢弃最旧信号", EventNameRegistry.PowerLifecycleSignalOverflow);
+          WriteLog(null, LogLevel.Warn, "电源事件通知队列溢出，已丢弃较早信号", EventNameRegistry.PowerLifecycleSignalOverflow);
         if (directive.RecoveryForced)
-          WriteLog(config, LogLevel.Warn, "未在 30 秒内观察到恢复信号，进入受控恢复稳定期", EventNameRegistry.PowerLifecycleRecoveryForced);
+          WriteLog(null, LogLevel.Warn, "休眠后 30 秒未收到恢复信号，已进入恢复稳定期", EventNameRegistry.PowerLifecycleRecoveryForced);
         if (directive.ResetIdleEpoch)
           _heartbeatSchedule.ResetAfterResume();
 
@@ -169,10 +173,13 @@ public sealed partial class GuardianLoop
       // AppStopping confirms intent only. Admission must precede freezing the
       // shutdown watermark; failure after that point stays in bounded memory.
       EnqueueLog(LogLevel.Info, EngineLogEvents.Create(LogLevel.Info,
-        EventNameRegistry.AppStopping, "SmartGuard Engine 正在停止"));
+        EventNameRegistry.AppStopping, "守护服务正在停止"));
       if (!await _logPipeline.StopAsync())
+      {
         CrashRingBuffer.Instance.Add(LogJsonlFormatter.FormatLine(EngineLogEvents.Create(
-          LogLevel.Error, EventNameRegistry.IterationError, "日志关闭未确认完成，可能有记录未写入")));
+          LogLevel.Error, EventNameRegistry.IterationError, "日志服务关闭超时，可能有记录未写入")));
+        CrashRingBuffer.Instance.FlushToSync(CrashRingBuffer.CrashRingLogFile);
+      }
       TryPublishLogHealth();
     }
   }
@@ -181,13 +188,7 @@ public sealed partial class GuardianLoop
   {
     if (!_powerSourceTransitions.Observe(isOnAc)) return;
 
-    var cfg = LoadConfig();
-    WriteLog(
-      cfg,
-      LogLevel.Info,
-      PowerEventFormatter.FormatMessage(isOnAc),
-      EventNameRegistry.PowerSourceChanged,
-      LogEventOutcome.Handled);
+    WriteLog(LoadConfig(), LogLevel.Info, PowerEventFormatter.FormatMessage(isOnAc),
+      EventNameRegistry.PowerSourceChanged, LogEventOutcome.Handled);
   }
-
 }

@@ -44,7 +44,14 @@ public static partial class SmartGuardLogWriter
     bool emergency = false, DateTime? now = null)
   {
     if (lines.Count == 0) return true;
-    var batch = SupplementalLogPolicy.SelectBatch(lines).Lines;
+    return TryAppendPreselectedSupplementalLines(path, SupplementalLogPolicy.SelectBatch(lines).Lines, emergency, now);
+  }
+
+  /// <summary>Single-trim internal entry for callers (such as LogFallbackChain.WriteBatch) that already ran SelectBatch.</summary>
+  internal static bool TryAppendPreselectedSupplementalLines(string path, IReadOnlyList<string> batch,
+    bool emergency = false, DateTime? now = null)
+  {
+    if (batch.Count == 0) return true;
     return WithExclusiveLog(path, emergency ? TimeSpan.Zero : TimeSpan.FromSeconds(2), () =>
     {
       var bytes = batch.Sum(line => Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length);
@@ -66,7 +73,8 @@ public static partial class SmartGuardLogWriter
       if (currentBytes > 0 && (currentBytes + bytes > maxBytes || File.GetLastWriteTime(path).Date < at.Date)
           && !RotateSupplemental(path, File.GetLastWriteTime(path))) return false;
       if (!AppendOnce(path, batch)) return false;
-      PruneSupplementalArchives(path, at, out _);
+      try { PruneSupplementalArchives(path, at, out _); }
+      catch { /* 清理失败不得反转已成功追加的批次返回值，防止上层重复双写。 */ }
       return true;
     });
   }
@@ -77,7 +85,7 @@ public static partial class SmartGuardLogWriter
     var held = false;
     try
     {
-      mutex = new Mutex(false, MutexName(path));
+      mutex = CrossIntegritySecurity.OpenOrCreateMutex(MutexName(path));
       try { held = mutex.WaitOne(wait); }
       catch (AbandonedMutexException) { held = true; }
       if (!held) return false;
@@ -133,51 +141,62 @@ public static partial class SmartGuardLogWriter
     {
       var last = Array.LastIndexOf(bytes, (byte)'\n');
       if (last < first) yield break;
-      var text = new UTF8Encoding(false, true).GetString(bytes, first, last + 1 - first);
+      var text = new UTF8Encoding(false, throwOnInvalidBytes: false).GetString(bytes, first, last + 1 - first);
       foreach (var line in text.Split('\n')) if (line.Length > 0) yield return line.TrimEnd('\r');
     }
   }
 
   private static bool RotateSupplemental(string path, DateTime now)
   {
-    // Maintenance retains at most three archives. Four bounded name probes
-    // suffice in the ordinary state; legacy overflow fails closed until pruned.
-    for (var sequence = 1; sequence <= 4; sequence++)
-    {
-      var archive = $"{path}.{now:yyyyMMdd}.{sequence:D3}.bak";
-      if (File.Exists(archive)) continue;
-      File.Move(path, archive);
-      return true;
-    }
-    return false;
+    // Reuse the canonical monotonic sequence allocator so newer rotations always sort after older ones.
+    var archive = LogArchivePlanner.AllocateArchivePath(path, DateOnly.FromDateTime(now));
+    MoveWithTransientRetry(path, archive);
+    return true;
   }
 
   private static bool PruneSupplementalArchives(string path, DateTime now, out int examined)
   {
     examined = 0;
-    var directory = Path.GetDirectoryName(path);
-    if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return true;
-    var prefix = Path.GetFileName(path) + ".";
-    var candidates = Directory.EnumerateFiles(directory, prefix + "*.bak").Take(SupplementalLogPolicy.MaintenanceCandidateLimit).ToArray();
-    examined = candidates.Length;
-    var archives = new List<string>();
-    foreach (var candidate in candidates)
+    try
     {
-      if (!IsSupplementalArchive(path, candidate, out var date)) continue;
-      if (LogArchivePlanner.IsArchiveExpired(date, DateOnly.FromDateTime(now), SupplementalLogPolicy.Retention.RetainDays)
-          || new FileInfo(candidate).Length > SupplementalLogPolicy.Retention.MaxBytes)
-      { File.Delete(candidate); continue; }
-      archives.Add(candidate);
+      var directory = Path.GetDirectoryName(path);
+      if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return true;
+      var prefix = Path.GetFileName(path) + ".";
+      var candidates = Directory.EnumerateFiles(directory, prefix + "*.bak").Take(SupplementalLogPolicy.MaintenanceCandidateLimit).ToArray();
+      examined = candidates.Length;
+      var archives = new List<(string Path, DateOnly Date, int Sequence)>();
+      foreach (var candidate in candidates)
+      {
+        if (!IsSupplementalArchive(path, candidate, out var date, out var sequence)) continue;
+        long length;
+        try { length = new FileInfo(candidate).Length; }
+        catch { continue; }
+        if (LogArchivePlanner.IsArchiveExpired(date, DateOnly.FromDateTime(now), SupplementalLogPolicy.Retention.RetainDays)
+            || length > SupplementalLogPolicy.Retention.MaxBytes)
+        { TryDeleteArchive(candidate); continue; }
+        archives.Add((candidate, date, sequence));
+      }
+      foreach (var doomed in archives
+        .OrderByDescending(a => a.Date)
+        .ThenByDescending(a => a.Sequence)
+        .ThenByDescending(a => Path.GetFileName(a.Path), StringComparer.OrdinalIgnoreCase)
+        .Skip(SupplementalLogPolicy.Retention.MaxArchiveFiles))
+        TryDeleteArchive(doomed.Path);
+      // Conservatively incomplete at the cap; no 33rd candidate is inspected.
+      return candidates.Length < SupplementalLogPolicy.MaintenanceCandidateLimit;
     }
-    foreach (var doomed in archives.OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase).Skip(SupplementalLogPolicy.Retention.MaxArchiveFiles))
-      File.Delete(doomed);
-    // Conservatively incomplete at the cap; no 33rd candidate is inspected.
-    return candidates.Length < SupplementalLogPolicy.MaintenanceCandidateLimit;
+    catch
+    {
+      return false;
+    }
   }
 
   internal static bool IsSupplementalArchive(string activePath, string archivePath, out DateOnly date)
+    => IsSupplementalArchive(activePath, archivePath, out date, out _);
+
+  internal static bool IsSupplementalArchive(string activePath, string archivePath, out DateOnly date, out int sequence)
   {
-    if (!LogArchivePlanner.TryParseArchiveIdentity(archivePath, out date, out var sequence)) return false;
+    if (!LogArchivePlanner.TryParseArchiveIdentity(archivePath, out date, out sequence)) return false;
     var expected = Path.GetFileName(activePath) + $".{date:yyyyMMdd}" + (sequence == 0 ? "" : $".{sequence:D3}") + ".bak";
     return string.Equals(Path.GetFileName(archivePath), expected, StringComparison.OrdinalIgnoreCase);
   }

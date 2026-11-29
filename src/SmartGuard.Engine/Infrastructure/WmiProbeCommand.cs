@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Management;
+using System.Runtime.InteropServices;
 
 namespace SmartGuard.Engine.Infrastructure;
 
@@ -19,8 +20,8 @@ internal static class WmiProbeCommand
       return true;
     }
     // The child must also expire if its parent crashes while COM is blocked.
-    // This is confined to the internal child command, before any physical WMI.
-    using var deadline = StartDeadline(Environment.Exit, TimeSpan.FromSeconds(3));
+    // TerminateProcess bypasses DllMain/CLR loader lock deadlocks without triggering WER dialogs.
+    using var deadline = StartDeadline(TerminateCurrentProcess, TimeSpan.FromSeconds(3));
     try
     {
       var reply = args[1] switch
@@ -40,6 +41,19 @@ internal static class WmiProbeCommand
   internal static IDisposable StartDeadline(Action<int> exit, TimeSpan budget)
     => new Timer(_ => exit(124), null, budget, Timeout.InfiniteTimeSpan);
 
+  private static void TerminateCurrentProcess(int exitCode)
+  {
+    if (!TerminateProcess(GetCurrentProcess(), unchecked((uint)exitCode)))
+      Environment.Exit(exitCode);
+  }
+
+  [DllImport("kernel32.dll")]
+  private static extern IntPtr GetCurrentProcess();
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
   private static bool ValidArguments(string[] args)
     => (args.Length == 2 && args[1] is "brightness-read" or "battery-read") ||
        (args.Length == 3 && args[1] == "brightness-write" &&
@@ -55,29 +69,59 @@ internal static class WmiProbeCommand
 
   private static string ReadBrightness()
   {
-    using var searcher = CreateQuery(@"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
+    using var searcher = CreateQuery(@"root\WMI", "SELECT Active, CurrentBrightness FROM WmiMonitorBrightness");
     using var results = searcher.Get();
+    int? fallbackBrightness = null;
     foreach (ManagementObject item in results)
     {
       using (item)
-        return "SGWMI1|brightness|" + Convert.ToInt32(item["CurrentBrightness"]).ToString(CultureInfo.InvariantCulture);
+      {
+        var raw = item["CurrentBrightness"];
+        if (raw is null) continue;
+        var level = Math.Clamp(Convert.ToInt32(raw, CultureInfo.InvariantCulture), 0, 100);
+        if (item["Active"] is bool active && active)
+          return "SGWMI1|brightness|" + level.ToString(CultureInfo.InvariantCulture);
+        fallbackBrightness ??= level;
+      }
     }
-    return "SGWMI1|error|unavailable";
+    return fallbackBrightness is int value
+      ? "SGWMI1|brightness|" + value.ToString(CultureInfo.InvariantCulture)
+      : "SGWMI1|error|unavailable";
   }
 
   private static string WriteBrightness(int level)
   {
     using var searcher = CreateQuery(@"root\WMI", "SELECT * FROM WmiMonitorBrightnessMethods");
     using var results = searcher.Get();
-    foreach (ManagementObject item in results)
+    ManagementObject? fallbackTarget = null;
+    try
     {
-      using (item)
+      foreach (ManagementObject item in results)
       {
-        var status = item.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)level });
-        return Convert.ToUInt32(status) == 0 ? "SGWMI1|write|ok" : "SGWMI1|error|write-failed";
+        var isActive = item["Active"] is bool active && active;
+        if (isActive)
+        {
+          using (item)
+          {
+            var status = item.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)level });
+            return Convert.ToUInt32(status, CultureInfo.InvariantCulture) == 0 ? "SGWMI1|write|ok" : "SGWMI1|error|write-failed";
+          }
+        }
+        if (fallbackTarget is null) fallbackTarget = item;
+        else item.Dispose();
       }
+
+      if (fallbackTarget is not null)
+      {
+        var status = fallbackTarget.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)level });
+        return Convert.ToUInt32(status, CultureInfo.InvariantCulture) == 0 ? "SGWMI1|write|ok" : "SGWMI1|error|write-failed";
+      }
+      return "SGWMI1|error|unavailable";
     }
-    return "SGWMI1|error|unavailable";
+    finally
+    {
+      fallbackTarget?.Dispose();
+    }
   }
 
   private static string ReadBattery()
@@ -91,12 +135,16 @@ internal static class WmiProbeCommand
     while (entries.Count < 16 && enumerator.MoveNext())
     {
       using var battery = (ManagementObject)enumerator.Current;
-      var percent = Convert.ToInt32(battery["EstimatedChargeRemaining"] ?? 0);
-      var weight = Convert.ToUInt32(battery["DesignCapacity"] ?? 0);
-      entries.Add((percent, weight == 0 ? 1 : weight));
+      var rawCharge = battery["EstimatedChargeRemaining"];
+      if (rawCharge is not null)
+      {
+        var percent = Math.Clamp(Convert.ToInt32(rawCharge, CultureInfo.InvariantCulture), 0, 100);
+        var weight = Convert.ToUInt32(battery["DesignCapacity"] ?? 0, CultureInfo.InvariantCulture);
+        entries.Add((percent, weight == 0 ? 1 : weight));
+      }
       if (battery["BatteryStatus"] is { } raw)
       {
-        var hint = BatteryStatusInterpreter.InterpretWmiBatteryStatus(Convert.ToInt32(raw));
+        var hint = BatteryStatusInterpreter.InterpretWmiBatteryStatus(Convert.ToInt32(raw, CultureInfo.InvariantCulture));
         if (hint is true) onAc = true;
         else if (hint is false && onAc != true) onAc = false;
       }

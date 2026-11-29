@@ -25,7 +25,7 @@ public static class GuardianIterationTiming
     string root,
     TimeSpan? lifecycleReevaluateAfter)
   {
-    var configured = Math.Max(5, repository.LoadOrDefault(root).CheckIntervalSec);
+    var configured = Math.Clamp(repository.LoadOrDefault(root).CheckIntervalSec, 5, GuardConfigValidator.MaxCheckIntervalSec);
     if (lifecycleReevaluateAfter is not TimeSpan remaining)
       return configured;
 

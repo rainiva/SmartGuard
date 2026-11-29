@@ -102,7 +102,13 @@ internal sealed class GuardianCycleCoordinator
     var now = _time.GetTimestamp();
     var foregroundPending = Interlocked.Exchange(ref _foregroundPending, 0) == 1;
 
-    if (powerWake || now >= _nextPeriodicDeadline || IsFullEvaluationDue(now)
+    var lifecycleRequiresFull = directive.ResetIdleEpoch
+      || directive.AbsorbCurrentPlanAsBaseline
+      || directive.ForcePowerRefresh;
+
+    if (powerWake || lifecycleRequiresFull
+        || _time.GetElapsedTime(_nextPeriodicDeadline, now) >= TimeSpan.Zero
+        || IsFullEvaluationDue(now)
         || _state.ForegroundObservationRemaining(_time) is { } observationRemaining && observationRemaining <= TimeSpan.Zero
           && ElapsedSince(_lastFullEvaluation, now) >= _fullEvaluationFloor.Ticks)
     {
@@ -149,8 +155,7 @@ internal sealed class GuardianCycleCoordinator
     if (HasPendingForegroundSignal)
     {
       var lightRemaining = _lightRecheckFloor.Ticks - ElapsedSince(_lastLightRecheck, now);
-      if (lightRemaining > 0)
-        delayTicks = Math.Min(delayTicks, lightRemaining);
+      delayTicks = Math.Min(delayTicks, Math.Max(0, lightRemaining));
     }
 
     if (_fullEvaluationPending)
@@ -247,7 +252,8 @@ internal sealed class GuardianCycleCoordinator
     var observedAdmission = _state.IsForegroundObserving && admission.Reason == GuardDecisionReason.WaitingForListedProgram
       ? admission with { Reason = GuardDecisionReason.ForegroundObservation } : admission;
     _observations?.ObserveAdmission(observedAdmission, foreground.ExecutablePath, _time.GetUtcNow(),
-      _state.ForegroundObservationPhase, config.ForegroundObservationSec, _state.LastListedProgram);
+      _state.ForegroundObservationPhase, config.ForegroundObservationSec, _state.LastListedProgram,
+      foreground.FailureReason);
 
     var previouslyAdmitted = _state.LastForegroundAdmitted ?? false;
     if (previouslyAdmitted == admission.Admitted)
@@ -271,5 +277,5 @@ internal sealed class GuardianCycleCoordinator
     => since is long start ? _time.GetElapsedTime(start, now).Ticks : TimeSpan.MaxValue.Ticks;
 
   private long NextPeriodicDeadline(long now, int intervalSeconds)
-    => checked(now + (long)Math.Max(1, intervalSeconds) * _time.TimestampFrequency);
+    => unchecked(now + (long)Math.Clamp(intervalSeconds, 1, GuardConfigValidator.MaxCheckIntervalSec) * _time.TimestampFrequency);
 }

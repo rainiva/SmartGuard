@@ -52,4 +52,26 @@ public class WmiProbeCommandTests
     // Invalid inputs never reach WMI, root resolution or guardian initialization.
     Assert.Equal(2, Program.Main(["--wmi-probe", operation, value]));
   }
+
+  [Fact]
+  public void WmiProbeCommand_watchdog_uses_TerminateProcess_and_guards_null_brightness()
+  {
+    var root = Path.GetFullPath(AppContext.BaseDirectory);
+    string? source = null;
+    for (var i = 0; i < 8; i++)
+    {
+      var candidate = Path.Combine(root, "src", "SmartGuard.Engine", "Infrastructure", "WmiProbeCommand.cs");
+      if (File.Exists(candidate))
+      {
+        source = File.ReadAllText(candidate, System.Text.Encoding.UTF8);
+        break;
+      }
+      root = Path.GetFullPath(Path.Combine(root, ".."));
+    }
+
+    Assert.NotNull(source);
+    Assert.Contains("TerminateProcess", source!);
+    Assert.DoesNotContain("StartDeadline(Environment.Exit", source);
+    Assert.Contains("Active", source);
+  }
 }

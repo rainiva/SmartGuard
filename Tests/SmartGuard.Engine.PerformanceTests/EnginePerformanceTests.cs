@@ -38,7 +38,7 @@ public class EnginePerformanceTests : IDisposable
         });
         proc.Should().NotBeNull();
 
-        var found = WaitForLogAfter(logBytesBefore, "SmartGuard Engine 启动", TimeSpan.FromSeconds(10));
+        var found = WaitForLogAfter(logBytesBefore, "守护服务已启动", TimeSpan.FromSeconds(10));
         sw.Stop();
         StopEngine();
 

@@ -148,4 +148,49 @@ public class TrayDisplaySettingsCacheTests
 
         loadCount.Should().Be(2);
     }
+
+    [Fact]
+    public void TrayDisplaySettingsCache_implements_IDisposable_and_can_be_disposed_safely()
+    {
+        TrayDisplaySettingsCache.ResetForTests();
+        var cache = new TrayDisplaySettingsCache(() => new TrayNotificationPreferences(true, true));
+
+        cache.Should().BeAssignableTo<IDisposable>("TrayDisplaySettingsCache 持有 FileSystemWatcher，必须实现 IDisposable 以释放句柄");
+        var disposable = (object)cache as IDisposable;
+        disposable.Should().NotBeNull();
+        var act = () =>
+        {
+            disposable!.Dispose();
+            disposable.Dispose();
+        };
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void Invalidate_during_in_flight_load_is_not_overwritten_by_stale_completion()
+    {
+        TrayDisplaySettingsCache.ResetForTests();
+        TrayDisplaySettingsCache.CacheDuration = TimeSpan.FromMinutes(1);
+
+        var loadCount = 0;
+        var currentValue = true;
+        TrayDisplaySettingsCache? cache = null;
+        cache = new TrayDisplaySettingsCache(() =>
+        {
+            var attempt = Interlocked.Increment(ref loadCount);
+            if (attempt == 1)
+            {
+                // 模拟首次读盘中途配置被修改、IOCP 线程触发 Invalidate()
+                currentValue = false;
+                cache!.Invalidate();
+                return new TrayNotificationPreferences(true, true);
+            }
+            return new TrayNotificationPreferences(currentValue, currentValue);
+        });
+
+        // 首次返回中途读到的旧值，但由于中途已 Invalidate，下一次访问不得命中旧缓存，必须重读新值
+        cache.NotifyOnPlanChange.Should().BeTrue();
+        cache.NotifyOnPlanChange.Should().BeFalse("加载中途到达的 Invalidate() 不得被加载完成时的时间戳写入覆盖");
+        loadCount.Should().Be(2);
+    }
 }

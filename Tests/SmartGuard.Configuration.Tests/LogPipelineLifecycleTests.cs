@@ -65,26 +65,30 @@ public class LogPipelineLifecycleTests
   [Fact]
   public async Task Flush_confirms_its_frozen_range_without_waiting_for_later_records()
   {
+    // 区分对错靠顺序而不是时长："later" 的写入在断言 flush 完成之前一直阻塞，
+    // 若 flush 错误地等待 later，它在 finally 释放前不可能完成，测试必然失败。
+    // 所有等待只作防挂死兜底，留足余量，避免线程池繁忙时的调度延迟被误判为失败。
+    var hangGuard = TimeSpan.FromSeconds(30);
     using var firstEntered = new ManualResetEventSlim();
     using var laterEntered = new ManualResetEventSlim();
     using var firstRelease = new ManualResetEventSlim();
     using var laterRelease = new ManualResetEventSlim();
     var pipeline = new LogPipeline(batch =>
     {
-      if (batch[0].Message == "first") { firstEntered.Set(); firstRelease.Wait(TimeSpan.FromSeconds(5)); }
-      else { laterEntered.Set(); laterRelease.Wait(TimeSpan.FromSeconds(5)); }
+      if (batch[0].Message == "first") { firstEntered.Set(); firstRelease.Wait(hangGuard * 2); }
+      else { laterEntered.Set(); laterRelease.Wait(hangGuard * 2); }
       return LogBatchWriteResult.Primary(batch.Count);
-    }, ManualOptions(maxBatchSize: 1));
+    }, ManualOptions(maxBatchSize: 1, shutdownTimeoutMs: (int)(hangGuard * 2).TotalMilliseconds));
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.Normal, Event("first"));
-    firstEntered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    firstEntered.Wait(hangGuard).Should().BeTrue();
     var flush = pipeline.FlushAsync();
     pipeline.TryEnqueue(LogPriority.Normal, Event("later"));
     try
     {
       firstRelease.Set();
-      laterEntered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
-      (await flush.WaitAsync(TimeSpan.FromSeconds(1))).Should().BeTrue();
+      laterEntered.Wait(hangGuard).Should().BeTrue();
+      (await flush.WaitAsync(hangGuard)).Should().BeTrue();
     }
     finally { firstRelease.Set(); laterRelease.Set(); await pipeline.StopAsync(); }
   }
@@ -124,17 +128,20 @@ public class LogPipelineLifecycleTests
   [Fact]
   public async Task Cancellation_is_caller_local_and_late_writer_keeps_resource_ownership()
   {
+    // shutdownTimeoutMs: 100 是被测语义（写入者阻塞时停止必须超时）；其余等待只作防挂死兜底。
+    // 写入者在测试显式释放前始终阻塞，停止超时与调度快慢无关。
+    var hangGuard = TimeSpan.FromSeconds(30);
     using var entered = new ManualResetEventSlim();
     using var release = new ManualResetEventSlim();
     var pipeline = new LogPipeline(batch =>
     {
       entered.Set();
-      release.Wait(TimeSpan.FromSeconds(5));
+      release.Wait(hangGuard * 2);
       return LogBatchWriteResult.Primary(batch.Count);
     }, ManualOptions(maxBatchSize: 1, shutdownTimeoutMs: 100));
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.High, Event("owned"));
-    entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    entered.Wait(hangGuard).Should().BeTrue();
     using var cancelled = new CancellationTokenSource();
     var cancelledWait = pipeline.FlushAsync(cancelled.Token);
     var otherWait = pipeline.FlushAsync();
@@ -147,7 +154,7 @@ public class LogPipelineLifecycleTests
       // The timeout does not dispose resources still owned by the late consumer.
       await otherWait;
       var consumer = (Task)typeof(LogPipeline).GetField("_consumerTask", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(pipeline)!;
-      await consumer.WaitAsync(TimeSpan.FromSeconds(2));
+      await consumer.WaitAsync(hangGuard);
       pipeline.Diagnostics.WrittenLines.Should().Be(1);
       (await pipeline.StopAsync()).Should().BeFalse("the previously reported stop timeout is not silently rewritten");
     }
@@ -169,12 +176,19 @@ public class LogPipelineLifecycleTests
   [Fact]
   public async Task Flush_once_cannot_compete_with_running_single_reader()
   {
-    var calls = 0;
-    var pipeline = new LogPipeline(batch => { Interlocked.Increment(ref calls); return LogBatchWriteResult.Primary(batch.Count); }, ManualOptions());
+    // 运行中的消费者自行写入是合法的（它何时被调度不受测试控制）；被测的是 FlushOnce 的调用方
+    // 不得与消费者竞争读队列，所以只统计发生在调用方线程上的写入。
+    var callerThread = Environment.CurrentManagedThreadId;
+    var callerWrites = 0;
+    var pipeline = new LogPipeline(batch =>
+    {
+      if (Environment.CurrentManagedThreadId == callerThread) Interlocked.Increment(ref callerWrites);
+      return LogBatchWriteResult.Primary(batch.Count);
+    }, ManualOptions());
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.Normal, Event("owned"));
     pipeline.FlushOnce().Should().BeFalse("only the running consumer owns queue reads");
-    Volatile.Read(ref calls).Should().Be(0);
+    Volatile.Read(ref callerWrites).Should().Be(0, "FlushOnce must not write on its caller while the consumer runs");
     await pipeline.StopAsync();
   }
 

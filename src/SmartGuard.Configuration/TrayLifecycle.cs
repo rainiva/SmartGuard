@@ -17,18 +17,25 @@ public static class TrayLifecycle
   {
     try
     {
+      var currentPid = Environment.ProcessId;
       var processes = Process.GetProcessesByName(
         Path.GetFileNameWithoutExtension(TrayProcessImageName));
       foreach (var process in processes)
       {
-        try
+        using (process)
         {
-          process.Kill();
-          process.WaitForExit(5000);
-        }
-        catch
-        {
-          // ignore individual process kill failures
+          if (process.Id == currentPid)
+            continue;
+
+          try
+          {
+            process.Kill();
+            process.WaitForExit(5000);
+          }
+          catch
+          {
+            // ignore individual process kill failures
+          }
         }
       }
     }

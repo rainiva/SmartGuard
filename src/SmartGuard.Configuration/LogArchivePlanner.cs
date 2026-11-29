@@ -52,7 +52,7 @@ public static class LogArchivePlanner
       return true;
     }
 
-    if (token.Length == 3 && token.All(char.IsDigit))
+    if (token.Length >= 3 && token.Length <= 9 && token.All(char.IsDigit) && int.TryParse(token, out var parsedSequence))
     {
       var previousDot = withoutSuffix.LastIndexOf('.', dot - 1);
       if (previousDot < 0 || previousDot == withoutSuffix.Length - 1)
@@ -62,12 +62,15 @@ public static class LogArchivePlanner
         return false;
       if (!DateOnly.TryParseExact(dateToken, "yyyyMMdd", out date))
         return false;
-      sequence = int.Parse(token);
+      sequence = parsedSequence;
       return true;
     }
 
     return false;
   }
+
+  private static int SequenceForOrder(string path)
+    => TryParseArchiveIdentity(path, out _, out var sequence) ? sequence : 0;
 
   public static IReadOnlyList<string> SelectArchivesBeyondCount(
     IReadOnlyList<(string Path, DateOnly Date)> archives,
@@ -78,6 +81,7 @@ public static class LogArchivePlanner
 
     return archives
       .OrderBy(a => a.Date)
+      .ThenBy(a => SequenceForOrder(a.Path))
       .ThenBy(a => a.Path, StringComparer.OrdinalIgnoreCase)
       .Take(archives.Count - maxArchiveFiles)
       .Select(a => a.Path)
@@ -97,7 +101,10 @@ public static class LogArchivePlanner
       return Array.Empty<string>();
 
     var doomed = new List<string>();
-    foreach (var archive in archives.OrderBy(a => a.Date).ThenBy(a => a.Path, StringComparer.OrdinalIgnoreCase))
+    foreach (var archive in archives
+      .OrderBy(a => a.Date)
+      .ThenBy(a => SequenceForOrder(a.Path))
+      .ThenBy(a => a.Path, StringComparer.OrdinalIgnoreCase))
     {
       if (total <= maxDirectoryBytes)
         break;

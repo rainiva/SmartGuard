@@ -33,7 +33,7 @@ public static partial class SmartGuardLogWriter
       {
         try
         {
-          mutex = new Mutex(false, MutexName(path));
+          mutex = CrossIntegritySecurity.OpenOrCreateMutex(MutexName(path));
           held = mutex.WaitOne(TimeSpan.FromSeconds(2));
         }
         catch (AbandonedMutexException)
@@ -78,7 +78,7 @@ public static partial class SmartGuardLogWriter
     {
       try
       {
-        mutex = new Mutex(false, MutexName(path));
+        mutex = CrossIntegritySecurity.OpenOrCreateMutex(MutexName(path));
         held = mutex.WaitOne(TimeSpan.FromSeconds(2));
       }
       catch (AbandonedMutexException)
@@ -87,7 +87,7 @@ public static partial class SmartGuardLogWriter
       }
       catch
       {
-        mutex = null;
+        held = false;
       }
 
       return AppendLinesInternal(path, lines);
@@ -107,7 +107,8 @@ public static partial class SmartGuardLogWriter
 
   private static bool AppendLinesInternal(string path, IReadOnlyList<string> lines)
   {
-    for (var attempt = 0; attempt < 3; attempt++)
+    int[] delaysMs = [20, 40, 80, 120];
+    for (var attempt = 0; ; attempt++)
     {
       try
       {
@@ -117,13 +118,15 @@ public static partial class SmartGuardLogWriter
           sw.WriteLine(line);
         return true;
       }
-      catch (IOException)
+      catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < delaysMs.Length)
       {
-        Thread.Sleep(20);
+        Thread.Sleep(delaysMs[attempt]);
+      }
+      catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+      {
+        return false;
       }
     }
-
-    return false;
   }
 
   private static void PrepareConfiguredLog(string logPath, LogRetentionPolicy retention, DateTime now)
@@ -152,7 +155,24 @@ public static partial class SmartGuardLogWriter
     var dir = Path.GetDirectoryName(archivePath);
     if (!string.IsNullOrEmpty(dir))
       Directory.CreateDirectory(dir);
-    File.Move(logPath, archivePath);
+    MoveWithTransientRetry(logPath, archivePath);
+  }
+
+  internal static void MoveWithTransientRetry(string sourcePath, string destinationPath)
+  {
+    int[] delaysMs = [20, 40, 80];
+    for (var attempt = 0; ; attempt++)
+    {
+      try
+      {
+        File.Move(sourcePath, destinationPath);
+        return;
+      }
+      catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < delaysMs.Length)
+      {
+        Thread.Sleep(delaysMs[attempt]);
+      }
+    }
   }
 
   private static void PruneExpiredArchives(string logPath, int retainDays, DateTime now)
@@ -165,11 +185,11 @@ public static partial class SmartGuardLogWriter
     var today = DateOnly.FromDateTime(now);
     foreach (var path in Directory.EnumerateFiles(dir, prefix + "*.bak"))
     {
-      if (!LogArchivePlanner.TryParseArchiveDate(path, out var archiveDate))
+      if (!IsSupplementalArchive(logPath, path, out var archiveDate))
         continue;
       if (!LogArchivePlanner.IsArchiveExpired(archiveDate, today, retainDays))
         continue;
-      File.Delete(path);
+      TryDeleteArchive(path);
     }
   }
 
@@ -183,17 +203,18 @@ public static partial class SmartGuardLogWriter
     var archives = new List<(string Path, DateOnly Date, long SizeBytes)>();
     foreach (var path in Directory.EnumerateFiles(dir, prefix + "*.bak"))
     {
-      if (!LogArchivePlanner.TryParseArchiveDate(path, out var archiveDate))
+      if (!IsSupplementalArchive(logPath, path, out var archiveDate))
         continue;
-      archives.Add((path, archiveDate, new FileInfo(path).Length));
+      try { archives.Add((path, archiveDate, new FileInfo(path).Length)); }
+      catch { /* Skip transient file stat errors so active log append continues. */ }
     }
 
     foreach (var doomed in LogArchivePlanner.SelectArchivesBeyondCount(
                archives.Select(a => (a.Path, a.Date)).ToList(),
                maxArchiveFiles))
     {
-      File.Delete(doomed);
-      archives.RemoveAll(a => a.Path == doomed);
+      if (TryDeleteArchive(doomed))
+        archives.RemoveAll(a => a.Path == doomed);
     }
 
     var currentBytes = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
@@ -201,7 +222,21 @@ public static partial class SmartGuardLogWriter
                archives,
                currentBytes,
                maxDirectoryBytes))
-      File.Delete(doomed);
+      TryDeleteArchive(doomed);
+  }
+
+  private static bool TryDeleteArchive(string path)
+  {
+    try
+    {
+      File.Delete(path);
+      return true;
+    }
+    catch
+    {
+      // A locked or read-only old archive must not abort appending to the active primary log.
+      return false;
+    }
   }
 
   internal static string MutexNameForTests(string path) => MutexName(path);

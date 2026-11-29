@@ -8,10 +8,12 @@ internal static class HighPerformanceBoost
     GuardConfigRepository repository,
     string root,
     IPowerPlanActivator activator,
-    TimeSpan? duration = null)
+    TimeSpan? duration = null,
+    TimeProvider? timeProvider = null)
   {
     var config = repository.LoadOrDefault(root);
-    var until = DateTime.Now.Add(duration ?? DefaultDuration);
+    // 与 DateTime.Now 等价（默认系统时钟、本地时间、持久化格式不变）；注入时钟只为可确定地验证。
+    var until = (timeProvider ?? TimeProvider.System).GetLocalNow().LocalDateTime.Add(duration ?? DefaultDuration);
     var mutations = new ConfigMutationService(repository);
     mutations.SetManualHighPerformanceUntil(until);
     var activation = activator.SetActivePlan(config.ActivePlanGuid);

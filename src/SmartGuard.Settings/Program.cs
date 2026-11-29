@@ -11,6 +11,7 @@ internal static class Program
   private static void Main(string[] args)
   {
     var startPage = ParseStartPage(args);
+    SingleInstanceActivation.ServerStreamFactory = CrossIntegritySecurity.CreateActivationPipeServer;
 
     var ran = DesktopAppBootstrap.RunSingleInstanceApp(
       "Settings",

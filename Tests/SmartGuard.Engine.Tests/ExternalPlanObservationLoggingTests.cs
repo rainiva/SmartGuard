@@ -18,6 +18,7 @@ public sealed class ExternalPlanObservationLoggingTests : IDisposable
     events.Where(e => e.EventName == EventNameRegistry.ExternalPlanChange)
       .Should().OnlyContain(e => !e.Message.Contains("纠偏", StringComparison.Ordinal)
         && !e.Message.Contains("EXTERNAL", StringComparison.Ordinal)
+        && e.Message.StartsWith("外部已将电源计划改为“", StringComparison.Ordinal)
         && e.Properties.ContainsKey("actualPlanGuid"));
   }
 

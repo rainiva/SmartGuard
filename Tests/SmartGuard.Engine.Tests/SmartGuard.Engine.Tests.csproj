@@ -22,6 +22,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 支持定时器的测试时钟只维护一份，与 Configuration.Tests 共用。 -->
+    <Compile Include="..\SmartGuard.Configuration.Tests\ManualTimerTimeProvider.cs" Link="ManualTimerTimeProvider.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\SmartGuard.Engine\SmartGuard.Engine.csproj" />
     <ProjectReference Include="..\..\src\SmartGuard.Configuration\SmartGuard.Configuration.csproj" />
   </ItemGroup>

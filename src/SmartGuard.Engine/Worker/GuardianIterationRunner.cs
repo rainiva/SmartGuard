@@ -54,6 +54,41 @@ internal sealed partial class GuardianIterationRunner(
   Action<WmiProbeObservation>? observeNativeProbe = null)
 {
   private readonly GuardObservationTracker _observations = observationTracker ?? new();
+  private readonly DateTime _monotonicEpochUtc = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+  private readonly long _monotonicEpochTimestamp = (timeProvider ?? TimeProvider.System).GetTimestamp();
+  private long? _lastStatusPublishFailureAt;
+
+  private DateTime MonotonicNow(TimeProvider time)
+    => _monotonicEpochUtc + time.GetElapsedTime(_monotonicEpochTimestamp);
+
+  private void TryPublishStatus(GuardConfig? config, StatusPayload payload, TimeProvider time)
+  {
+    try
+    {
+      publisher.Publish(payload);
+      _lastStatusPublishFailureAt = null;
+    }
+    catch (Exception ex)
+    {
+      // 状态文件是观测投影，写盘抖动必须局部收敛，不得穿透主循环重置观察期或触发异常风暴清空基线。
+      var now = time.GetTimestamp();
+      if (_lastStatusPublishFailureAt is null
+          || time.GetElapsedTime(_lastStatusPublishFailureAt.Value, now) >= TimeSpan.FromMinutes(5))
+      {
+        _lastStatusPublishFailureAt = now;
+        try
+        {
+          writeLog(config, LogLevel.Warn, $"状态文件更新失败（{ex.GetType().Name}）",
+            EventNameRegistry.IterationError, null, null);
+        }
+        catch
+        {
+          // 告警日志写入失败不得反向中断守护轮次。
+        }
+      }
+    }
+  }
+
   public async Task RunAsync(
     GuardianLoopIterationState state,
     GuardianIterationContext context,
@@ -63,19 +98,17 @@ internal sealed partial class GuardianIterationRunner(
     OperationIdContext.GenerateNew();
     TraceIdContext.GenerateNew();
     var time = timeProvider ?? TimeProvider.System;
-    var nowUtc = time.GetUtcNow();
     bool PolicyMutationAllowed() => context.AllowPolicyMutation && (canMutatePolicy?.Invoke() ?? true);
     var configRead = loadConfig();
     GuardConfig? configOpt = configRead.Config;
     var configAvailable = configRead.IsValid && configOpt is not null;
-    var planCatalog = state.PlanCatalog ?? await LoadPlanCatalogAsync(cancellationToken);
-    state.PlanCatalog = planCatalog;
+    var planCatalog = state.PlanCatalog ?? await LoadPlanCatalogAsync(state, time, cancellationToken);
     if (context.ResetIdleEpoch)
     {
       idleTracker.ResetAfterResume();
       state.ResetForegroundObservation();
     }
-    var idle = (int)idleTracker.Sample(readIdleSeconds ?? IdleDetector.GetIdleSeconds);
+    var idle = SampleIdleSeconds();
     var (batteryPercent, isOnAc) = ReadBattery(context.ForcePowerRefresh, cancellationToken);
     observePowerSource(isOnAc);
     var planProbe = await ReadCurrentPlanAsync(cancellationToken);
@@ -93,10 +126,12 @@ internal sealed partial class GuardianIterationRunner(
       // 继续观察当前计划并发布观测负载，观察到的计划吸收为基线（非守护期间不产生积压纠偏）。
       AbsorbPlanAsBaseline(state, current);
       state.LastForegroundAdmitted = false;
-      ObserveUnavailable(configRead, current, GuardStatusCodes.Reasons.ConfigUnavailable, time.GetUtcNow());
+      state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
+      var observedAt = time.GetUtcNow();
+      ObserveUnavailable(configRead, current, GuardStatusCodes.Reasons.ConfigUnavailable, observedAt);
       var brightnessDuringDegrade = ReadBrightness(cancellationToken);
-      publisher.Publish(CreateDegradedObservationPayload(
-        state, nowUtc, current, planCatalog, idle, isOnAc, batteryPercent, brightnessDuringDegrade));
+      TryPublishStatus(null, CreateDegradedObservationPayload(
+        state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, brightnessDuringDegrade), time);
       return;
     }
 
@@ -104,10 +139,11 @@ internal sealed partial class GuardianIterationRunner(
     {
       state.ResetForegroundObservation();
       LogPlanProbeFailure(configOpt!, planProbe);
+      state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
       ObserveUnavailable(configRead, current, GuardStatusCodes.Reasons.ProbeFailed, time.GetUtcNow());
       // 探测失败同样必须发布状态：否则 UI 停留在上一轮原因，无法解释守护暂停纠偏。
-      publisher.Publish(CreateProbeFailedObservationPayload(
-        state, configOpt!, nowUtc, current, planCatalog, idle, isOnAc, batteryPercent, bright: ReadBrightness(cancellationToken)));
+      TryPublishStatus(configOpt, CreateProbeFailedObservationPayload(
+        state, configOpt!, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright: ReadBrightness(cancellationToken)), time);
       return;
     }
 
@@ -138,16 +174,17 @@ internal sealed partial class GuardianIterationRunner(
       // 强制供电查询也可能回退 WMI，因此必须在最终授权读取之前完成所有慢探测。
       (batteryPercent, isOnAc) = ReadBattery(true, cancellationToken);
       observePowerSource(isOnAc);
-      idle = (int)idleTracker.Sample(readIdleSeconds ?? IdleDetector.GetIdleSeconds);
+      idle = SampleIdleSeconds();
       var latest = loadConfig();
       if (!latest.IsValid || latest.Config is null)
       {
         state.ResetForegroundObservation();
         AbsorbPlanAsBaseline(state, current);
         state.LastForegroundAdmitted = false;
+        state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
         ObserveUnavailable(latest, current, GuardStatusCodes.Reasons.ConfigUnavailable, time.GetUtcNow());
-        publisher.Publish(CreateDegradedObservationPayload(
-          state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright));
+        TryPublishStatus(null, CreateDegradedObservationPayload(
+          state, time.GetUtcNow(), current, planCatalog, idle, isOnAc, batteryPercent, bright), time);
         return;
       }
       config = latest.Config;
@@ -202,7 +239,7 @@ internal sealed partial class GuardianIterationRunner(
       externalPlanNameForNotify = ResolvePlanName(current, config, planCatalog, activePlanInfo);
       if (state.LastLoggedExternalPlanGuid != current)
       {
-        var result = writeLog(config, LogLevel.Warn, $"检测到其他操作将电源计划改为“{externalPlanNameForNotify}”。", EventNameRegistry.ExternalPlanChange,
+        var result = writeLog(config, LogLevel.Warn, $"外部已将电源计划改为“{externalPlanNameForNotify}”", EventNameRegistry.ExternalPlanChange,
           new Dictionary<string, JsonElement> { ["actualPlanGuid"] = JsonSerializer.SerializeToElement(current) }, null);
         if (result.IsAccepted() || result == GuardianLogWriteResult.SuppressedByLevel)
           state.LastLoggedExternalPlanGuid = current;
@@ -244,7 +281,7 @@ internal sealed partial class GuardianIterationRunner(
         writeLog(
           config,
           LogLevel.Warn,
-          $"电源计划切换未验证成功：{PowerCfgExecutor.DescribeFailure(applied.FailureKind, applied.Win32Error)}",
+          $"切换电源计划失败：{PowerCfgExecutor.DescribeFailure(applied.FailureKind, applied.Win32Error)}",
           EventNameRegistry.PowerPlanApplyFailed, ActionProperties(expected, current, "failed"), null);
       }
       else
@@ -261,13 +298,16 @@ internal sealed partial class GuardianIterationRunner(
         switchedPlanName = ResolvePlanName(expected, config, planCatalog, activePlanInfo);
         if (result.Before >= 0 && result.After >= 0)
         {
-          writeLog(config, LogLevel.Info, $"电源计划已切换为“{switchedPlanName}”，并已确认生效。屏幕亮度：{result.Before}% → {result.After}%。当前{label}，电量{batteryPercent}%，{pwr}。", EventNameRegistry.PowerPlanSwitched, ActionProperties(expected, current, "verified"), null);
+          var brightnessPart = result.After == result.Before
+            ? $"亮度保持 {result.After}%"
+            : $"亮度 {result.Before}% → {result.After}%";
+          writeLog(config, LogLevel.Info, $"已切换至“{switchedPlanName}”计划，{brightnessPart}（当前{label}，电量 {batteryPercent}%，{pwr}）", EventNameRegistry.PowerPlanSwitched, ActionProperties(expected, current, "verified"), null);
           if (result.After != result.Before)
-            writeLog(config, LogLevel.Warn, $"未能完全恢复原来的屏幕亮度，已尝试 {config.BrightnessRetryCount} 次。", EventNameRegistry.IterationError, null, null);
+            writeLog(config, LogLevel.Warn, $"重试 {config.BrightnessRetryCount} 次后仍未能恢复原屏幕亮度", EventNameRegistry.IterationError, null, null);
         }
         else
         {
-          writeLog(config, LogLevel.Info, $"电源计划已切换为“{switchedPlanName}”，并已确认生效。无法确认切换后的屏幕亮度。", EventNameRegistry.PowerPlanSwitched, ActionProperties(expected, current, "verified"), null);
+          writeLog(config, LogLevel.Info, $"已切换至“{switchedPlanName}”计划，亮度未知（当前{label}，电量 {batteryPercent}%，{pwr}）", EventNameRegistry.PowerPlanSwitched, ActionProperties(expected, current, "verified"), null);
         }
         state.LastStatusLabel = label;
       }
@@ -293,13 +333,13 @@ internal sealed partial class GuardianIterationRunner(
       var planName = ResolvePlanName(current, config, planCatalog, activePlanInfo);
       var writeResult = writeLog(config, LogLevel.Heart,
         GuardianLogMessages.FormatHeartbeat(label, planName, idle, batteryPercent, isOnAc, config.Paused, bright,
-          heartbeatReason, expected, current),
+          heartbeatReason, expected, current, foreground.FailureReason),
         EventNameRegistry.HeartbeatTick, null, null);
       if (writeResult.IsAccepted())
         heartbeatSchedule.MarkAccepted();
     }
 
-    var now = DateTime.Now;
+    var now = MonotonicNow(time);
     var notifyEvent = NotificationEventComposer.Compose(
       externalChangeDetected,
       planSwitched,
@@ -327,13 +367,14 @@ internal sealed partial class GuardianIterationRunner(
       now);
 
     var (guardSource, guardReason) = ResolveGuardStatusCodes(decision, PolicyMutationAllowed());
+    var publishUtc = time.GetUtcNow();
     ObserveFinal(configRead, foreground, decision, state, guardSource, guardReason, current,
       planSwitched ? "verified" : planApplyFailed ? "failed" :
-      PolicyMutationAllowed() && expected is not null && current == expected ? "already-satisfied" : "not-attempted", time.GetUtcNow());
+      PolicyMutationAllowed() && expected is not null && current == expected ? "already-satisfied" : "not-attempted", publishUtc);
 
-    publisher.Publish(new StatusPayload
+    TryPublishStatus(config, new StatusPayload
     {
-      timestamp = nowUtc.ToString("O"),
+      timestamp = publishUtc.ToString("O"),
       currentPlan = ResolvePlanName(current, config, planCatalog, activePlanInfo),
       currentPlanGUID = current?.ToString(),
       expectedPlan = expected is null ? null : ResolvePlanName(expected, config, planCatalog, activePlanInfo),
@@ -350,7 +391,19 @@ internal sealed partial class GuardianIterationRunner(
       guardReason = guardReason,
       foregroundEventsAvailable = ResolveForegroundEventsAvailability(config),
       guardHealth = _liveness.Current,
-    });
+    }, time);
+  }
+
+  private int SampleIdleSeconds()
+  {
+    try
+    {
+      return (int)Math.Min(int.MaxValue, idleTracker.Sample(readIdleSeconds ?? IdleDetector.GetIdleSeconds));
+    }
+    catch (System.ComponentModel.Win32Exception)
+    {
+      return (int)Math.Min(int.MaxValue, idleTracker.SampleUnavailable());
+    }
   }
 
   private ForegroundObservation ReadForegroundForDecision(GuardConfig config)

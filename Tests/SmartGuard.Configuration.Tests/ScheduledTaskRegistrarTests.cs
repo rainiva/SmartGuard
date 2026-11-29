@@ -108,6 +108,7 @@ public class ScheduledTaskRegistrarTests
     xml.Should().Contain("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>");
     xml.Should().Contain("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>");
     xml.Should().Contain("<StartWhenAvailable>true</StartWhenAvailable>");
+    xml.Should().Contain("<Priority>5</Priority>");
     xml.Should().Contain("--root");
     xml.Should().Contain("D:\\SmartGuard");
   }
@@ -125,5 +126,29 @@ public class ScheduledTaskRegistrarTests
 
     xml.Should().Contain("<RunLevel>LeastPrivilege</RunLevel>");
     xml.Should().NotContain("<RunLevel>HighestAvailable</RunLevel>");
+  }
+
+  [Fact]
+  public void BuildLaunchSpecs_trim_trailing_backslash_so_root_argument_does_not_escape_closing_quote()
+  {
+    var root = Path.Combine(Path.GetTempPath(), "sg-registrar-slash-" + Guid.NewGuid().ToString("N"));
+    var bin = Path.Combine(root, "bin");
+    Directory.CreateDirectory(bin);
+    File.WriteAllText(Path.Combine(bin, "SmartGuard.Engine.exe"), string.Empty);
+    File.WriteAllText(Path.Combine(bin, "SmartGuard.Tray.exe"), string.Empty);
+
+    try
+    {
+      var trailingRoot = root + Path.DirectorySeparatorChar;
+      var guardian = ScheduledTaskRegistrar.BuildGuardianLaunchSpec(trailingRoot);
+      var tray = ScheduledTaskRegistrar.BuildTrayLaunchSpec(trailingRoot);
+
+      guardian.Arguments.Should().Be($"--root \"{root}\"");
+      tray.Arguments.Should().Be($"--root \"{root}\"");
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
   }
 }

@@ -6,18 +6,24 @@ public static class ConfigFileWatcher
   {
     var dir = Path.GetDirectoryName(path);
     var fileName = Path.GetFileName(path);
-    if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(fileName))
+    if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(fileName) || !Directory.Exists(dir))
       return null;
 
     var watcher = new FileSystemWatcher(dir, fileName)
     {
       NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
     };
-    FileSystemEventHandler handler = (_, _) => onChanged();
+    void SafeNotify()
+    {
+      try { onChanged(); }
+      catch { /* Watcher callbacks run on IOCP threads; isolate failures. */ }
+    }
+    FileSystemEventHandler handler = (_, _) => SafeNotify();
     watcher.Changed += handler;
     watcher.Created += handler;
     watcher.Deleted += handler;
-    watcher.Renamed += (_, _) => onChanged();
+    watcher.Renamed += (_, _) => SafeNotify();
+    watcher.Error += (_, _) => SafeNotify();
     watcher.EnableRaisingEvents = true;
     return watcher;
   }

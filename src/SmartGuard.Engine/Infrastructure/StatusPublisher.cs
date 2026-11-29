@@ -20,7 +20,8 @@ public sealed class StatusPublisher
   private StatusPayload? _lastPayload;
   private StatusPayload? _latestGuardPayload;
   private LogHealthStatus? _currentLogHealth;
-  private long? _lastWriteTimestamp;
+  private long? _lastGuardWriteTimestamp;
+  private long? _lastLogHealthWriteTimestamp;
 
   public StatusPublisher(
     string statusPath,
@@ -37,38 +38,48 @@ public sealed class StatusPublisher
   public void Publish(StatusPayload payload)
   {
     ArgumentNullException.ThrowIfNull(payload);
-    _currentLogHealth = payload.logHealth ?? _currentLogHealth;
+    var effectiveLogHealth = payload.logHealth ?? _currentLogHealth;
     var snapshot = Clone(payload);
-    snapshot.logHealth = _currentLogHealth;
+    snapshot.logHealth = effectiveLogHealth;
+    PublishCore(snapshot, isGuardObservation: true);
+    _currentLogHealth = effectiveLogHealth;
     _latestGuardPayload = snapshot;
-    PublishCore(snapshot);
   }
 
   /// <summary>轻路径只更新健康自身时间，保留最后真实守护观测，不伪造守护新鲜度。</summary>
   public void PublishLogHealth(LogHealthStatus health)
   {
-    _currentLogHealth = health;
-    if (_latestGuardPayload is null) return;
+    if (_latestGuardPayload is null)
+    {
+      _currentLogHealth = health;
+      return;
+    }
     var snapshot = Clone(_latestGuardPayload);
     snapshot.logHealth = health;
-    PublishCore(snapshot);
+    PublishCore(snapshot, isGuardObservation: false);
+    _currentLogHealth = health;
   }
 
-  private void PublishCore(StatusPayload payload)
+  private void PublishCore(StatusPayload payload, bool isGuardObservation)
   {
     var now = _timeProvider.GetTimestamp();
     var meaningfulChange = _lastPayload is null
       || !StatusPayloadEquals(_lastPayload, payload)
       || IdleDroppedSignificantly(_lastPayload, payload);
-    var freshnessDue = _lastWriteTimestamp is null
-      || _timeProvider.GetElapsedTime(_lastWriteTimestamp.Value, now) >= _maxStaleness;
+    var baseline = isGuardObservation
+      ? _lastGuardWriteTimestamp
+      : (_lastLogHealthWriteTimestamp ?? _lastGuardWriteTimestamp);
+    var freshnessDue = baseline is null
+      || _timeProvider.GetElapsedTime(baseline.Value, now) >= _maxStaleness;
 
     if (!meaningfulChange && !freshnessDue)
       return;
 
     WritePayload(payload);
     _lastPayload = Clone(payload);
-    _lastWriteTimestamp = now;
+    if (isGuardObservation)
+      _lastGuardWriteTimestamp = now;
+    _lastLogHealthWriteTimestamp = now;
   }
 
   private void WritePayload(StatusPayload payload)
@@ -77,34 +88,44 @@ public sealed class StatusPublisher
     if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
     var temp = _statusPath + ".tmp";
     var backup = SmartGuardPaths.StatusBackupForFile(_statusPath);
-    try
+    var json = JsonSerializer.Serialize(payload, JsonOptions);
+    var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    int[] retryDelaysMs = [15, 30, 60, 120];
+
+    for (var attempt = 0; ; attempt++)
     {
-      // Recover an interrupted replacement before attempting another write.
-      if (!File.Exists(_statusPath) && File.Exists(backup))
-        File.Move(backup, _statusPath);
-      File.WriteAllText(
-        temp,
-        JsonSerializer.Serialize(payload, JsonOptions),
-        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-      if (File.Exists(_statusPath))
-        File.Replace(temp, _statusPath, destinationBackupFileName: backup);
-      else
-        File.Move(temp, _statusPath);
-    }
-    catch (Exception writeError)
-    {
-      try { if (File.Exists(temp)) File.Delete(temp); } catch { }
       try
       {
+        // Recover an interrupted replacement before attempting another write.
         if (!File.Exists(_statusPath) && File.Exists(backup))
           File.Move(backup, _statusPath);
+        File.WriteAllText(temp, json, utf8NoBom);
+        if (File.Exists(_statusPath))
+          File.Replace(temp, _statusPath, destinationBackupFileName: backup);
+        else
+          File.Move(temp, _statusPath);
+        return;
       }
-      catch (Exception recoveryError)
+      catch (Exception writeError)
       {
-        throw new AggregateException("Status replacement and recovery failed; recovery backup is retained.",
-          writeError, recoveryError);
+        try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+        try
+        {
+          if (!File.Exists(_statusPath) && File.Exists(backup))
+            File.Move(backup, _statusPath);
+        }
+        catch (Exception recoveryError)
+        {
+          throw new AggregateException("Status replacement and recovery failed; recovery backup is retained.",
+            writeError, recoveryError);
+        }
+        if ((writeError is IOException or UnauthorizedAccessException) && attempt < retryDelaysMs.Length)
+        {
+          Thread.Sleep(retryDelaysMs[attempt]);
+          continue;
+        }
+        throw;
       }
-      throw;
     }
   }
 

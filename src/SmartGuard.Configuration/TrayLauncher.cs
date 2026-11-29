@@ -14,7 +14,7 @@ public static class TrayLauncher
     if (!File.Exists(exe))
       throw new FileNotFoundException("SmartGuard.Tray.exe not found. Run build.cmd or reinstall SmartGuard.", exe);
 
-    Process.Start(new ProcessStartInfo
+    using var process = Process.Start(new ProcessStartInfo
     {
       FileName = exe,
       Arguments = BuildStartArguments(root),

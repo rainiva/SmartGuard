@@ -79,6 +79,15 @@ internal sealed class UnconfirmedChild
     if (stdout.IsFaulted || stdout.IsCanceled || stderr.IsFaulted || stderr.IsCanceled)
     {
       Evidence = "reader-failed";
+      // Once the child has exited and both reader tasks have terminated, the failed proof is permanent
+      // (PWR-INV-CLEANUP-REOPEN), so release OS handles instead of leaking them for the rest of the process.
+      if (stdout.IsCompleted && stderr.IsCompleted)
+      {
+        _process?.Dispose();
+        _process = null;
+        _readerCts?.Dispose();
+        _readerCts = null;
+      }
       return false;
     }
     if (stdout.IsCompletedSuccessfully && stderr.IsCompletedSuccessfully && stdout.Result.ReachedEof && stderr.Result.ReachedEof)

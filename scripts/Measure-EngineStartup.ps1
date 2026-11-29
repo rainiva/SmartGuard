@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 $root = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { 'D:\Project\SmartGuard' }
 . (Join-Path $PSScriptRoot 'SmartGuardPathConstants.ps1')
 . (Join-Path $PSScriptRoot '..\Tests\Integration\SmartGuardStop.ps1')
@@ -22,8 +22,8 @@ while ($sw.ElapsedMilliseconds -lt 10000) {
     if (Test-Path -LiteralPath $log) {
         $len = (Get-Item -LiteralPath $log).Length
         if ($len -gt $logBytesBefore) {
-            $tail = Get-Content -LiteralPath $log -Tail 3 -ErrorAction SilentlyContinue | Out-String
-            if ($tail -match 'SmartGuard Engine 启动') {
+            $tail = Get-Content -LiteralPath $log -Tail 3 -Encoding UTF8 -ErrorAction SilentlyContinue | Out-String
+            if ($tail -match '守护服务已启动') {
                 $found = $true
                 break
             }

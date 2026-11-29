@@ -4,9 +4,9 @@ namespace SmartGuard.Engine.Infrastructure;
 
 public static class BatteryInfoProvider
 {
-  private static (int Percent, bool IsOnAc)? _cache;
-  private static DateTime _cacheAt = DateTime.MinValue;
-  private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(5);
+  private sealed record BatteryCacheEntry(int Percent, bool IsOnAc, long Tick);
+  private static BatteryCacheEntry? _cache;
+  private const long CacheTtlMs = 5_000;
   internal static Func<(int Percent, bool IsOnAc)>? ReadCoreOverrideForTests;
 
   [StructLayout(LayoutKind.Sequential)]
@@ -30,26 +30,21 @@ public static class BatteryInfoProvider
   internal static (int Percent, bool IsOnAc) GetBatteryInfo(bool forceRefresh,
     CancellationToken cancellationToken, WmiProbeProcess? probe = null)
   {
-    if (!forceRefresh && _cache is { } cached && DateTime.UtcNow - _cacheAt < CacheTtl)
-      return cached;
+    var nowTick = Environment.TickCount64;
+    var cached = Volatile.Read(ref _cache);
+    if (!forceRefresh && cached is not null && nowTick - cached.Tick < CacheTtlMs)
+      return (cached.Percent, cached.IsOnAc);
 
     var result = ReadCore(cancellationToken, probe ?? WmiProbeProcess.Shared);
-    _cache = result;
-    _cacheAt = DateTime.UtcNow;
+    if (!cancellationToken.IsCancellationRequested)
+      Volatile.Write(ref _cache, new BatteryCacheEntry(result.Percent, result.IsOnAc, Environment.TickCount64));
     return result;
   }
 
-  internal static void InvalidateCache()
-  {
-    _cache = null;
-    _cacheAt = DateTime.MinValue;
-  }
+  internal static void InvalidateCache() => Volatile.Write(ref _cache, null);
 
   internal static void SetCacheForTests(int percent, bool isOnAc)
-  {
-    _cache = (percent, isOnAc);
-    _cacheAt = DateTime.UtcNow;
-  }
+    => Volatile.Write(ref _cache, new BatteryCacheEntry(percent, isOnAc, Environment.TickCount64));
 
   private static (int Percent, bool IsOnAc) ReadCore(CancellationToken cancellationToken, WmiProbeProcess probe)
   {
@@ -76,7 +71,7 @@ public static class BatteryInfoProvider
         BatteryStatusInterpreter.InterpretAcLineStatus(completeStatus.AcLineStatus) is { } nativeIsOnAc &&
         BatteryStatusInterpreter.InterpretBatteryLifePercent(completeStatus.BatteryLifePercent) is { } nativePercent)
     {
-      return (nativePercent, nativeIsOnAc);
+      return (Math.Clamp(nativePercent, 0, 100), nativeIsOnAc);
     }
 
     (int Percent, bool? IsOnAc)? wmi = null;

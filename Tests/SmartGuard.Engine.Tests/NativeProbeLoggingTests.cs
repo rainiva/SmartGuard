@@ -71,13 +71,23 @@ public class NativeProbeLoggingTests
   }
 
   [Fact]
+  public void Zero_suppressed_count_omits_redundant_aggregation_suffix_and_localizes_failure_kind()
+  {
+    var failed = GuardianLoop.CreateNativeProbeEvent(new("brightness-read", "timed-out", 2005, 2000, true, null, 0, false));
+    failed.Message.Should().Contain("超时").And.NotContain("timed-out").And.NotContain("省略 0 次");
+
+    var recovered = GuardianLoop.CreateNativeProbeEvent(new("brightness-read", "none", 8, 2000, true, 0, 0, true));
+    recovered.Message.Should().Be("亮度读取已恢复正常");
+  }
+
+  [Fact]
   public void Unconfirmed_cleanup_names_the_evidence_of_this_execution()
   {
     var record = GuardianLoop.CreateNativeProbeEvent(new("brightness-read", "cleanup-unconfirmed", 2250, 2000, false, null, 0, false,
       CleanupEvidence: "pipes-open"));
     record.Properties!["cleanupEvidence"].GetString().Should().Be("pipes-open");
     record.Properties.Should().NotContainKey("pendingCleanupEvidence");
-    record.Message.Should().Contain("清理未确认（pipes-open）").And.Contain("确认其退出后自动恢复");
+    record.Message.Should().Contain("探测进程清理未确认（pipes-open）").And.Contain("确认其退出后自动恢复");
   }
 
   [Fact]
@@ -87,7 +97,7 @@ public class NativeProbeLoggingTests
       CleanupEvidence: "not-started", PendingCleanupEvidence: "not-exited"));
     record.Properties!["cleanupEvidence"].GetString().Should().Be("not-started");
     record.Properties["pendingCleanupEvidence"].GetString().Should().Be("not-exited");
-    record.Message.Should().Contain("上次 WMI 子进程清理尚未确认（not-exited），本次未启动");
+    record.Message.Should().Contain("上次 WMI 探测进程清理未确认（not-exited），本次未启动");
   }
 
   [Fact]
@@ -98,6 +108,6 @@ public class NativeProbeLoggingTests
     record.EventName.Should().Be(EventNameRegistry.NativeProbeRecovered);
     record.Properties!["recoveryScope"].GetString().Should().Be("process-cleanup");
     record.Properties["elapsedMs"].GetInt64().Should().Be(4200);
-    record.Message.Should().Contain("子进程清理确认").And.Contain("恢复启动新的探测子进程");
+    record.Message.Should().Contain("探测进程清理已确认").And.Contain("恢复启动新的探测进程");
   }
 }

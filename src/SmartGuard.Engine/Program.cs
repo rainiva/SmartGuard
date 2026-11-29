@@ -15,8 +15,8 @@ public static class Program
     if (WmiProbeCommand.TryRun(args, out var probeExitCode)) return probeExitCode;
     var parsed = CommandLineParser.Parse(args);
     var root = InstallRootResolver.Resolve(parsed.Root, args);
-    GlobalExceptionHandlers.Register("Engine", root);
     var configPath = SmartGuardPaths.ConfigFile(root);
+    GlobalExceptionHandlers.Register("Engine", root, new GuardConfigRepository(configPath).TryLoad());
     var statusPath = SmartGuardPaths.StatusFile(root);
     var initMarker = SmartGuardPaths.InitMarkerFile(root);
     var fallbackLog = SmartGuardPaths.StartupLogFile(root);
@@ -52,7 +52,14 @@ public static class Program
       e.Cancel = true;
       cts.Cancel();
     };
-    loop.RunAsync(cts.Token).GetAwaiter().GetResult();
+    try
+    {
+      loop.RunAsync(cts.Token).GetAwaiter().GetResult();
+    }
+    catch (OperationCanceledException) when (cts.IsCancellationRequested)
+    {
+      // Graceful shutdown via Ctrl+C returns exit code 0 without invoking crash handlers.
+    }
     return 0;
   }
 }

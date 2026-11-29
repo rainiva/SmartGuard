@@ -11,6 +11,10 @@ internal sealed class WmiProbeProcess
 {
   internal static WmiProbeProcess Shared { get; } = new();
   private static readonly TimeSpan Budget = TimeSpan.FromSeconds(2);
+  private static readonly TimeSpan DefaultFailureCooldown = TimeSpan.FromSeconds(30);
+  private static readonly TimeSpan UnavailableCooldown = TimeSpan.FromMinutes(30);
+  private static readonly TimeSpan DefaultReportInterval = TimeSpan.FromSeconds(60);
+  private static readonly TimeSpan UnavailableReportInterval = TimeSpan.FromHours(6);
   internal const int CancellationCleanupGraceMilliseconds = 500;
   private readonly Func<string, string, TimeSpan, CancellationToken, Task<PowerCfgCommandResult>> _execute;
   private readonly TimeProvider _time;
@@ -61,12 +65,17 @@ internal sealed class WmiProbeProcess
     if (token.IsCancellationRequested) return null;
     if (!TryAcquire(operation)) return null;
     var started = System.Diagnostics.Stopwatch.GetTimestamp();
+    var childMayBeRunning = false;
     try
     {
       if (token.IsCancellationRequested) return null;
-      var executable = Path.ChangeExtension(typeof(Program).Assembly.Location, ".exe");
+      var assemblyLocation = typeof(Program).Assembly.Location;
+      var executable = !string.IsNullOrEmpty(assemblyLocation)
+        ? Path.ChangeExtension(assemblyLocation, ".exe")
+        : Environment.ProcessPath ?? string.Empty;
       var arguments = "--wmi-probe " + operation + (level is { } value ? " " + value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "");
       var pending = _execute(executable, arguments, Budget, token);
+      childMayBeRunning = true;
       PowerCfgCommandResult result;
       try
       {
@@ -105,6 +114,8 @@ internal sealed class WmiProbeProcess
           Fail(operation, "cancelled", elapsed, false, null, "executor-pending", UnconfirmedChild.FromExecution(pending));
         return null;
       }
+      if (result.TerminationConfirmed)
+        childMayBeRunning = false;
       if (token.IsCancellationRequested)
       {
         Fail(operation, "cancelled", result.ElapsedMilliseconds, result.TerminationConfirmed, result.ExitCode,
@@ -134,10 +145,17 @@ internal sealed class WmiProbeProcess
       Publish(recovery);
       return fields;
     }
-    // An unexpected thrown executor result has no cleanup certificate. Closing
-    // spawning is safer than assuming cancellation killed a potentially live child.
-    catch (OperationCanceledException) { Fail(operation, "cancelled", 0, false, null, "unprovable"); return null; }
-    catch { Fail(operation, "io-failed", 0, false, null, "unprovable"); return null; }
+    // Only mark cleanup unprovable when an execution task was already created and not yet proven terminated.
+    catch (OperationCanceledException)
+    {
+      Fail(operation, "cancelled", 0, !childMayBeRunning, null, childMayBeRunning ? "unprovable" : "not-started");
+      return null;
+    }
+    catch
+    {
+      Fail(operation, "io-failed", 0, !childMayBeRunning, null, childMayBeRunning ? "unprovable" : "not-started");
+      return null;
+    }
     finally { lock (_sync) _busy = false; }
   }
 
@@ -194,17 +212,24 @@ internal sealed class WmiProbeProcess
     return acquired;
   }
 
+  private static TimeSpan CooldownFor(string kind)
+    => kind == "unavailable" ? UnavailableCooldown : DefaultFailureCooldown;
+
+  private static TimeSpan ReportIntervalFor(string kind)
+    => kind == "unavailable" ? UnavailableReportInterval : DefaultReportInterval;
+
   private bool InCooldown(string operation)
-    => _failures.TryGetValue(operation, out var failed) && _time.GetElapsedTime(failed.FailedAt) < TimeSpan.FromSeconds(30);
+    => _failures.TryGetValue(operation, out var failed) && _time.GetElapsedTime(failed.FailedAt) < CooldownFor(failed.Kind);
 
   // Unchanged behaviour of the old admission block: a rejected request only counts toward this
-  // operation's own failure summary (never another operation's), reported at most every 60 seconds.
+  // operation's own failure summary (never another operation's), reported at most every 60 seconds
+  // (or 6 hours for hardware-unavailable).
   private WmiProbeObservation? CountRejectedFailure(string operation)
   {
     if (!_failures.TryGetValue(operation, out var failed)) return null;
     WmiProbeObservation? summary = null;
     failed = failed with { Suppressed = failed.Suppressed + 1 };
-    if (_time.GetElapsedTime(failed.ReportedAt) >= TimeSpan.FromSeconds(60))
+    if (_time.GetElapsedTime(failed.ReportedAt) >= ReportIntervalFor(failed.Kind))
     {
       summary = Observation(operation, failed.Kind, failed.Elapsed, failed.Terminated, failed.ExitCode, false, failed.Suppressed);
       failed = failed with { ReportedAt = _time.GetTimestamp(), Suppressed = 0 };
@@ -257,6 +282,13 @@ internal sealed class WmiProbeProcess
   private void Fail(string operation, string kind, long elapsed, bool terminated, int? exitCode,
     string? cleanupEvidence = null, UnconfirmedChild? pendingCleanup = null)
   {
+    // 业务侧正常取消且已确认子进程干净退出时，仅发布观测事件，不写入 30 秒故障冷却以免封锁后续正常读取。
+    if (kind == "cancelled" && terminated)
+    {
+      Publish(Observation(operation, kind, elapsed, true, exitCode, false, 0, cleanupEvidence));
+      return;
+    }
+
     WmiProbeObservation? failure = null;
     lock (_sync)
     {
@@ -266,7 +298,7 @@ internal sealed class WmiProbeProcess
         _pendingSince = _time.GetTimestamp();
       }
       var report = !_failures.TryGetValue(operation, out var previous) || previous.Kind != kind ||
-        _time.GetElapsedTime(previous.ReportedAt) >= TimeSpan.FromSeconds(60);
+        _time.GetElapsedTime(previous.ReportedAt) >= ReportIntervalFor(kind);
       var suppressed = previous?.Suppressed ?? 0;
       if (!report) suppressed++; // Repeated actual failures are also coalesced observations.
       _failures[operation] = new(kind, report ? _time.GetTimestamp() : previous!.ReportedAt,

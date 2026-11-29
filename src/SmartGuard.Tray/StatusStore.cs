@@ -5,40 +5,54 @@ namespace SmartGuard.Tray;
 
 public sealed class StatusStore(string statusPath)
 {
+  private readonly object _gate = new();
   private StatusPayload? _cached;
   private FileReadStamp? _cachedStamp;
   private bool _cachedSettled;
+  private int _diskReadCountForTests;
 
-  internal int DiskReadCountForTests { get; private set; }
+  internal int DiskReadCountForTests => Volatile.Read(ref _diskReadCountForTests);
 
   internal void ResetMetricsForTests()
   {
-    DiskReadCountForTests = 0;
-    Forget();
+    lock (_gate)
+    {
+      Volatile.Write(ref _diskReadCountForTests, 0);
+      Forget();
+    }
   }
 
   public StatusPayload? Read()
   {
     // Captured before the content is read; only a settled stamp is trusted (FileReadStamp).
-    if (FileReadStamp.TryCapture(statusPath) is not { } stamp)
+    var stamp = FileReadStamp.TryCapture(statusPath);
+    if (stamp is null)
     {
-      Forget();
-      SyncOperationId(_cached);
+      lock (_gate) Forget();
+      SyncOperationId(null);
       return null;
     }
 
-    if (_cached is not null && _cachedSettled && _cachedStamp == stamp)
+    lock (_gate)
     {
-      SyncOperationId(_cached);
-      return _cached;
+      if (_cached is not null && _cachedSettled && _cachedStamp == stamp && stamp.Value.IsSettled(DateTime.UtcNow))
+      {
+        SyncOperationId(_cached);
+        return _cached;
+      }
     }
 
-    DiskReadCountForTests++;
-    _cached = StatusJsonReader.TryRead(statusPath);
-    _cachedStamp = _cached is null ? null : stamp;
-    _cachedSettled = _cached is not null && stamp.IsSettled(DateTime.UtcNow);
-    SyncOperationId(_cached);
-    return _cached;
+    Interlocked.Increment(ref _diskReadCountForTests);
+    var loaded = StatusJsonReader.TryRead(statusPath);
+    var settled = loaded is not null && stamp.Value.IsSettled(DateTime.UtcNow);
+    lock (_gate)
+    {
+      _cached = loaded;
+      _cachedStamp = loaded is null ? null : stamp;
+      _cachedSettled = settled;
+    }
+    SyncOperationId(loaded);
+    return loaded;
   }
 
   private void Forget()

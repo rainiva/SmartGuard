@@ -14,19 +14,19 @@ public sealed class GuardConfigRepository
     WriteIndented = true,
     Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
   };
-  private GuardConfig? _readCache;
-  private GuardConfigLoadResult? _detailedReadCache;
-  private FileReadStamp? _readCacheStamp;
-  private bool _readCacheSettled;
+  private sealed record ReadCacheEntry(GuardConfigLoadResult Detailed, FileReadStamp? Stamp, bool Settled);
+  private readonly object _cacheGate = new();
+  private ReadCacheEntry? _cacheEntry;
+  private int _diskReadCountForTests;
 
   public GuardConfigRepository(string configPath)
   {
     _configPath = configPath;
   }
 
-  internal int DiskReadCountForTests { get; private set; }
+  internal int DiskReadCountForTests => Volatile.Read(ref _diskReadCountForTests);
 
-  internal void ResetMetricsForTests() => DiskReadCountForTests = 0;
+  internal void ResetMetricsForTests() => Volatile.Write(ref _diskReadCountForTests, 0);
 
   public GuardConfig? TryLoad() => TryLoadDetailed().Config;
 
@@ -37,30 +37,36 @@ public sealed class GuardConfigRepository
       // Captured before the content is read, so a write landing during the read can never be paired
       // with the older content. Only a settled stamp is trusted (FileReadStamp).
       var stamp = FileReadStamp.TryCapture(_configPath);
-      if (stamp is not null && _readCache is not null && _detailedReadCache is not null && _readCacheSettled && _readCacheStamp == stamp)
-        return _detailedReadCache;
+      ReadCacheEntry? cached;
+      lock (_cacheGate) cached = _cacheEntry;
+      if (stamp is not null
+          && cached is { Settled: true }
+          && cached.Stamp == stamp
+          && stamp.Value.IsSettled(DateTime.UtcNow)
+          && cached.Detailed.IsValid)
+        return cached.Detailed;
 
       // Open explicitly: File.Exists hides access failures as "missing".
-      DiskReadCountForTests++;
-      var node = JsonNode.Parse(File.ReadAllText(_configPath, Encoding.UTF8));
-      if (node is not JsonObject) return LoadFailed("invalid");
+      Interlocked.Increment(ref _diskReadCountForTests);
+      var node = JsonNode.Parse(ReadSharedText(_configPath));
+      if (node is not JsonObject obj) return LoadFailed("invalid");
 
-      _readCache = node.Deserialize<GuardConfig>(GuardConfig.JsonOptions);
-      GuardConfig? result = _readCache;
-      if (result is not null && node is JsonObject obj)
+      var result = node.Deserialize<GuardConfig>(GuardConfig.JsonOptions);
+      if (result is not null)
       {
         ApplyNotificationMigration(result, obj);
         ApplyThemeMigration(result, obj);
         ApplyLogViewPreferencesMigration(result, obj);
         if (RemoveRetiredSecretFields(obj))
-          TryPersistRetiredFieldCleanup(obj);
+          TryPersistRetiredFieldCleanup();
       }
-      _readCache = result;
-      _readCacheStamp = stamp;
-      _readCacheSettled = stamp is { } taken && taken.IsSettled(DateTime.UtcNow);
-      return _detailedReadCache = result is null
-        ? new(null, "invalid", null)
-        : new(result, null, ComputeRuleFingerprint(result));
+
+      var detailed = result is null
+        ? new GuardConfigLoadResult(null, "invalid", null)
+        : new GuardConfigLoadResult(result, null, ComputeRuleFingerprint(result));
+      var settled = stamp is { } taken && taken.IsSettled(DateTime.UtcNow);
+      lock (_cacheGate) _cacheEntry = new ReadCacheEntry(detailed, stamp, settled);
+      return detailed;
     }
     catch (FileNotFoundException) { return LoadFailed("missing"); }
     catch (DirectoryNotFoundException) { return LoadFailed("missing"); }
@@ -120,24 +126,79 @@ public sealed class GuardConfigRepository
       config.LogViewPreferences = new LogViewPreferences();
   }
 
+  internal void ExecuteWithWriteLock(Action operation)
+    => GuardConfigAtomicFileWriter.WithWriteLock(_configPath, operation);
+
   public void Save(GuardConfig config)
   {
-    var node = LoadOrCreateNode();
-    ApplyConfig(node, config);
-    var content = node.ToJsonString(WriteOptions);
+    GuardConfigAtomicFileWriter.WithWriteLock(_configPath, () =>
+    {
+      var node = LoadOrCreateNode();
+      ApplyConfig(node, config);
+      var content = node.ToJsonString(WriteOptions);
 
-    // Idempotent save: do not touch the file if the serialized content is unchanged.
-    if (File.Exists(_configPath) && File.ReadAllText(_configPath) == content)
-      return;
+      // Idempotent save: do not touch the file if the serialized content is unchanged.
+      if (File.Exists(_configPath) && TryReadSharedText(_configPath, out var existing) && existing == content)
+        return;
 
-    WriteNode(content);
+      WriteNode(content);
+    });
+  }
+
+  /// <summary>
+  /// 在跨进程/多页面保存时保留磁盘上由其他入口（Tray 暂停、手动高性能、关于页日志保留天数）
+  /// 提交且本次并未修改的字段，防止陈旧内存快照覆写引发丢更新（Lost Update）。
+  /// </summary>
+  internal void SavePreservingUnchangedExternalFields(GuardConfig newConfig, GuardConfig previous)
+  {
+    GuardConfigAtomicFileWriter.WithWriteLock(_configPath, () =>
+    {
+      var node = LoadOrCreateNode();
+      var preservePaused = previous.Paused == newConfig.Paused && node.TryGetPropertyValue("Paused", out var diskPaused)
+        ? diskPaused?.DeepClone() : null;
+      var preserveManualUntil = previous.ManualHighPerformanceUntil == newConfig.ManualHighPerformanceUntil
+        && node.TryGetPropertyValue("ManualHighPerformanceUntil", out var diskManualUntil)
+        ? diskManualUntil?.DeepClone() : null;
+      var preserveLogRetention = previous.LogRetentionDays == newConfig.LogRetentionDays
+        && node.TryGetPropertyValue("LogRetentionDays", out var diskLogRetention)
+        ? diskLogRetention?.DeepClone() : null;
+
+      ApplyConfig(node, newConfig);
+
+      if (preservePaused is not null)
+        node["Paused"] = preservePaused;
+      if (preserveManualUntil is not null)
+        node["ManualHighPerformanceUntil"] = preserveManualUntil;
+      if (preserveLogRetention is not null)
+        node["LogRetentionDays"] = preserveLogRetention;
+
+      var content = node.ToJsonString(WriteOptions);
+      if (File.Exists(_configPath) && TryReadSharedText(_configPath, out var existing) && existing == content)
+        return;
+
+      WriteNode(content);
+    });
+  }
+
+  public void SetLogRetentionDays(int days)
+  {
+    var clamped = Math.Clamp(days, 1, 365);
+    GuardConfigAtomicFileWriter.WithWriteLock(_configPath, () =>
+    {
+      var node = LoadExistingNodeStrictOrCreateWhenMissing();
+      node["LogRetentionDays"] = clamped;
+      WriteNode(node);
+    });
   }
 
   public void SetManualHighPerformanceUntil(DateTime until)
   {
-    var node = LoadOrCreateNode();
-    node["ManualHighPerformanceUntil"] = until.ToString("o");
-    WriteNode(node);
+    GuardConfigAtomicFileWriter.WithWriteLock(_configPath, () =>
+    {
+      var node = LoadExistingNodeStrictOrCreateWhenMissing();
+      node["ManualHighPerformanceUntil"] = until.ToString("o");
+      WriteNode(node);
+    });
   }
 
   public void AppendInfoLog(string message, string root, string? fallbackLogPath = null)
@@ -145,7 +206,7 @@ public sealed class GuardConfigRepository
 
   /// <summary>Best-effort failure evidence; never masks the original save exception.</summary>
   public void AppendMutationFailureLog(string root, string? fallbackLogPath = null)
-    => AppendMutationLog("配置未提交，变更未保存", root, fallbackLogPath,
+    => AppendMutationLog("保存配置失败，变更未生效", root, fallbackLogPath,
       LogSeverity.Warn, EventNameRegistry.ConfigMutationFailed);
 
   private void AppendMutationLog(string message, string root, string? fallbackLogPath,
@@ -192,11 +253,45 @@ public sealed class GuardConfigRepository
     if (!File.Exists(_configPath)) return new JsonObject();
     try
     {
-      return JsonNode.Parse(File.ReadAllText(_configPath)) as JsonObject ?? new JsonObject();
+      return JsonNode.Parse(ReadSharedText(_configPath)) as JsonObject ?? new JsonObject();
     }
     catch
     {
       return new JsonObject();
+    }
+  }
+
+  private JsonObject LoadExistingNodeStrictOrCreateWhenMissing()
+  {
+    try
+    {
+      var parsed = JsonNode.Parse(ReadSharedText(_configPath));
+      if (parsed is not JsonObject obj)
+        throw new InvalidDataException("Configuration file root is not a JSON object.");
+      return obj;
+    }
+    catch (FileNotFoundException) { return new JsonObject(); }
+    catch (DirectoryNotFoundException) { return new JsonObject(); }
+  }
+
+  private static string ReadSharedText(string path)
+  {
+    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    using var reader = new StreamReader(stream, Encoding.UTF8);
+    return reader.ReadToEnd();
+  }
+
+  private static bool TryReadSharedText(string path, out string? content)
+  {
+    try
+    {
+      content = ReadSharedText(path);
+      return true;
+    }
+    catch
+    {
+      content = null;
+      return false;
     }
   }
 
@@ -277,20 +372,23 @@ public sealed class GuardConfigRepository
 
   private void InvalidateReadCache()
   {
-    _readCache = null;
-    _detailedReadCache = null;
-    _readCacheStamp = null;
-    _readCacheSettled = false;
+    lock (_cacheGate) _cacheEntry = null;
   }
 
   private static bool RemoveRetiredSecretFields(JsonObject node)
     => RetiredSecretFieldRegistry.RemoveFrom(node);
 
-  private void TryPersistRetiredFieldCleanup(JsonObject node)
+  private void TryPersistRetiredFieldCleanup()
   {
     try
     {
-      WriteNodeWithoutCacheInvalidation(node.ToJsonString(WriteOptions));
+      GuardConfigAtomicFileWriter.WithWriteLock(_configPath, () =>
+      {
+        if (!File.Exists(_configPath)) return;
+        if (JsonNode.Parse(ReadSharedText(_configPath)) is not JsonObject latest) return;
+        if (!RemoveRetiredSecretFields(latest)) return;
+        WriteNodeWithoutCacheInvalidation(latest.ToJsonString(WriteOptions));
+      });
     }
     catch
     {

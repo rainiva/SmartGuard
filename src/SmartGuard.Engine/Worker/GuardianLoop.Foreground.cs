@@ -140,7 +140,7 @@ public sealed partial class GuardianLoop
     WriteLog(
       LoadConfig(),
       LogLevel.Warn,
-      $"前台事件监听不可用（{failure ?? "原因未知"}），已降级为周期采样",
+      $"前台窗口监听不可用（{failure ?? "原因未知"}），已降级为定时检测",
       EventNameRegistry.ForegroundListenerDegraded);
   }
 
@@ -162,6 +162,10 @@ public sealed partial class GuardianLoop
     {
       await _cycleCoordinator.RunCycleAsync(directive, intervalSeconds, cancellationToken);
     }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+      throw;
+    }
     catch (Exception ex)
     {
       _cycleCoordinator.NoteCycleFailure(intervalSeconds);
@@ -169,14 +173,14 @@ public sealed partial class GuardianLoop
       {
         var cfg = LoadConfig();
         if (cfg is not null) _exceptionStormHandler.TrackAndLogException(ex, cfg);
-        else WriteLog(null, LogLevel.Error, "守护周期异常；配置不可用，详细诊断不可用", EventNameRegistry.IterationError);
+        else WriteLog(null, LogLevel.Error, "守护周期异常（配置不可用，无法记录详细信息）", EventNameRegistry.IterationError);
       }
       catch
       {
         // Error formatting/configuration may also fail. Use a fixed bounded
         // event, never synchronous disk IO or recursive error logging here.
         EnqueueLog(LogLevel.Error, EngineLogEvents.Create(
-          LogLevel.Error, EventNameRegistry.IterationError, "守护周期异常，详细诊断不可用"));
+          LogLevel.Error, EventNameRegistry.IterationError, "守护周期异常（无法记录详细信息）"));
       }
     }
   }
@@ -198,12 +202,16 @@ public sealed partial class GuardianLoop
     }
 
     Interlocked.Exchange(ref _powerWakePending, 1);
-    _wakeSignal.Release();
+    try { _wakeSignal.Release(); }
+    catch { /* 防御性收口，避免电源事件回调异常导致 PowerEventWakeListener 永久关闭监听。 */ }
   }
 
   private void WaitForWake(TimeSpan delay, CancellationToken cancellationToken)
   {
     if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+    // SemaphoreSlim.Wait 拒绝超过 int.MaxValue 毫秒（约 24.85 天）的延迟；钳制上限防止极端配置击穿主循环。
+    var maxWait = TimeSpan.FromDays(1);
+    if (delay > maxWait) delay = maxWait;
     if (!_wakeSignal.Wait(delay, cancellationToken)) return;
     // Wake causes remain in their own bounded flags when a burst is coalesced.
     while (_wakeSignal.Wait(0, cancellationToken)) { }
