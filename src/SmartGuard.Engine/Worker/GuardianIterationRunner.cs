@@ -94,6 +94,25 @@ internal sealed partial class GuardianIterationRunner(
     GuardianIterationContext context,
     CancellationToken cancellationToken)
   {
+    BeginLivenessRound(context);
+    try
+    {
+      await RunRoundAsync(state, context, cancellationToken);
+    }
+    catch (Exception ex) when (!LivenessObservedThisRound
+      && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+    {
+      // GUARD-INV-LIVENESS: a round that faults before its observation is a failed round, never a healthy one.
+      ObserveRoundFault(state, ex);
+      throw;
+    }
+  }
+
+  private async Task RunRoundAsync(
+    GuardianLoopIterationState state,
+    GuardianIterationContext context,
+    CancellationToken cancellationToken)
+  {
     cancellationToken.ThrowIfCancellationRequested();
     OperationIdContext.GenerateNew();
     TraceIdContext.GenerateNew();
@@ -102,6 +121,8 @@ internal sealed partial class GuardianIterationRunner(
     var configRead = loadConfig();
     GuardConfig? configOpt = configRead.Config;
     var configAvailable = configRead.IsValid && configOpt is not null;
+    var applicable = configAvailable && !configOpt!.Paused && PolicyMutationAllowed();
+    NoteRoundApplicable(applicable);
     var planCatalog = state.PlanCatalog ?? await LoadPlanCatalogAsync(state, time, cancellationToken);
     if (context.ResetIdleEpoch)
     {
@@ -114,13 +135,11 @@ internal sealed partial class GuardianIterationRunner(
     var planProbe = await ReadCurrentPlanAsync(cancellationToken);
     var activePlanInfo = planProbe.Plan;
     var current = activePlanInfo?.Guid;
-    // GUARD-INV-LIVENESS: one observation per full round, before any branch publishes.
-    ObserveLiveness(configOpt, state,
-      applicable: configAvailable && !configOpt!.Paused && PolicyMutationAllowed(),
-      planProbe, resumed: context.ResetIdleEpoch);
+    // GUARD-INV-LIVENESS: one observation per full round, on the round's whole outcome, before its branch publishes.
 
     if (!configAvailable)
     {
+      ObserveRound(configOpt, state, applicable: false, ReadFailureKind(planProbe));
       state.ResetForegroundObservation();
       // 配置不可用（缺失/破损/访问异常）：禁止新动作，也不从默认值重建人工期限；
       // 继续观察当前计划并发布观测负载，观察到的计划吸收为基线（非守护期间不产生积压纠偏）。
@@ -137,6 +156,7 @@ internal sealed partial class GuardianIterationRunner(
 
     if (!planProbe.Succeeded)
     {
+      ObserveRound(configOpt, state, applicable, ReadFailureKind(planProbe));
       state.ResetForegroundObservation();
       LogPlanProbeFailure(configOpt!, planProbe);
       state.NotificationRetention = NotificationEventRetention.Advance(null, state.NotificationRetention, MonotonicNow(time));
@@ -178,6 +198,7 @@ internal sealed partial class GuardianIterationRunner(
       var latest = loadConfig();
       if (!latest.IsValid || latest.Config is null)
       {
+        ObserveRound(null, state, applicable: false, failureKind: null);
         state.ResetForegroundObservation();
         AbsorbPlanAsBaseline(state, current);
         state.LastForegroundAdmitted = false;
@@ -253,6 +274,7 @@ internal sealed partial class GuardianIterationRunner(
 
     var planSwitched = false;
     var planApplyFailed = false;
+    string? applyFailureDetail = null;
     string? switchedPlanName = null;
     var switchBrightnessAfter = bright;
     var switchBrightnessBefore = bright;
@@ -275,13 +297,14 @@ internal sealed partial class GuardianIterationRunner(
       else if (!applied.Succeeded)
       {
         planApplyFailed = true;
+        applyFailureDetail = PowerCfgExecutor.DescribeFailure(applied.FailureKind, applied.Win32Error);
         // 最终验证失败仍携带最新观测；不得继续发布切换前读数或瞬时成功读数。
         current = applied.ObservedGuid;
         activePlanInfo = current is Guid finalObserved ? new PowerSchemeInfo(finalObserved, null) : null;
         writeLog(
           config,
           LogLevel.Warn,
-          $"切换电源计划失败：{PowerCfgExecutor.DescribeFailure(applied.FailureKind, applied.Win32Error)}",
+          $"切换电源计划失败：{applyFailureDetail}",
           EventNameRegistry.PowerPlanApplyFailed, ActionProperties(expected, current, "failed"), null);
       }
       else
@@ -365,6 +388,10 @@ internal sealed partial class GuardianIterationRunner(
       notifyEvent,
       state.NotificationRetention,
       now);
+
+    // After the round's own notification: a stall entered this round takes the retention slot.
+    ObserveRound(config, state, applicable,
+      planApplyFailed ? GuardHealthCodes.FailureKinds.ApplyFailed : null, detail: applyFailureDetail);
 
     var (guardSource, guardReason) = ResolveGuardStatusCodes(decision, PolicyMutationAllowed());
     var publishUtc = time.GetUtcNow();

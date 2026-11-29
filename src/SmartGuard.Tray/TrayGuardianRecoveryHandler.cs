@@ -26,8 +26,7 @@ internal static class TrayGuardianRecoveryHandler
   /// 仅靠失联判定永远不会给出补救入口；过期状态的内容不可信，由失联状态机单独决定。
   /// </summary>
   internal static bool ShouldOfferRestart(StatusPayload? status, bool guardianUnavailable, DateTimeOffset nowUtc)
-    => guardianUnavailable
-      || (!IsStatusUnavailable(status, nowUtc) && status!.guardHealth?.Code == GuardHealthCodes.Stalled);
+    => guardianUnavailable || GuardHealthCodes.IsStalled(status, nowUtc);
 
   /// <summary>手动入口执行真正的重启（结束任务 → 只停 Engine → 运行任务），不是仅启动。</summary>
   internal static string ManualRestartArguments(string root) => $"restart guardian --root \"{root}\"";

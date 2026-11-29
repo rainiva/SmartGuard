@@ -34,6 +34,8 @@ public class TrayGuardHealthDisplayTests
   [Theory]
   [InlineData(GuardHealthCodes.FailureKinds.ApiError, "电源服务调用失败")]
   [InlineData(GuardHealthCodes.FailureKinds.TimedOut, "电源服务调用超时")]
+  [InlineData(GuardHealthCodes.FailureKinds.ApplyFailed, "电源计划切换一直失败")]
+  [InlineData(GuardHealthCodes.FailureKinds.RoundError, "守护轮次持续异常")]
   [InlineData("unregistered", "原因未知")]
   public void Stall_reason_codes_map_to_brief_text(string kind, string text)
     => TrayStatusFormatter.FormatStatusLine(Status(Stalled(kind))).Should().Contain(text);
