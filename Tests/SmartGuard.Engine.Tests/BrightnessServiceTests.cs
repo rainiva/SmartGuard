@@ -71,19 +71,32 @@ public class BrightnessServiceTests
   [Fact]
   public async Task Restore_budget_also_bounds_an_executor_that_ignores_cancellation()
   {
+    // 第二次调用的执行者永不返回、也不理会取消。确认它已进入后再推进总预算，结果不取决于真实耗时。
+    var clock = new SmartGuard.Configuration.Tests.ManualTimerTimeProvider();
     var calls = 0;
     var events = new List<WmiProbeObservation>();
+    using var secondEntered = new ManualResetEventSlim();
     var never = new TaskCompletionSource<PowerCfgCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-    var service = new BrightnessService(new WmiProbeProcess(async (_, _, _, _) =>
+    var service = new BrightnessService(new WmiProbeProcess((_, _, _, _) =>
     {
-      if (Interlocked.Increment(ref calls) != 1) return await never.Task;
-      await Task.Delay(1500);
-      return new PowerCfgCommandResult(true, false, 0, "SGWMI1|write|ok", "");
-    }, observe: events.Add));
-    Assert.Equal(-1, await Task.Run(() => service.RestoreWithRetryAsync(50, 5, 0)).WaitAsync(TimeSpan.FromMilliseconds(3700)));
+      if (Interlocked.Increment(ref calls) == 1)
+        return Task.FromResult(new PowerCfgCommandResult(true, false, 0, "SGWMI1|write|ok", ""));
+      secondEntered.Set();
+      return never.Task;
+    }, observe: events.Add), clock);
+
+    // 探针调用是同步阻塞的，恢复流程须在独立线程上运行，测试线程才能推进时钟。
+    var restore = Task.Run(() => service.RestoreWithRetryAsync(50, 5, 0));
+    var hangGuard = TimeSpan.FromSeconds(30);
+    secondEntered.Wait(hangGuard).Should().BeTrue();
+    clock.Advance(TimeSpan.FromSeconds(3));
+
+    Assert.Equal(-1, await restore.WaitAsync(hangGuard));
     Assert.Equal(2, calls);
-    Assert.Contains(events, e => e.Operation == "brightness-restore" && e.FailureKind == "budget-exhausted");
-    Assert.False(events.Single(e => e.Operation == "brightness-restore").TerminationConfirmed);
+    var budget = Assert.Single(events, e => e.Operation == "brightness-restore");
+    Assert.Equal("budget-exhausted", budget.FailureKind);
+    Assert.Equal(3000, budget.ElapsedMilliseconds);
+    Assert.False(budget.TerminationConfirmed);
   }
 
   [Fact]
