@@ -13,8 +13,11 @@ public class PowerCfgProcessRunnerHandleTests
     {
         // Warm the runtime/process path before measuring. Suppressing collections makes
         // this exercise deterministic ownership rather than eventual finalizer cleanup.
+        // 测试时钟不推进：负载下命令启动再慢也不会被判超时，测量只关心句柄归属。
+        var clock = new ManualTimerTimeProvider();
         for (var i = 0; i < 4; i++)
-            (await PowerCfgProcessRunner.RunProcessAsync("cmd.exe", "/c echo warm", TimeSpan.FromSeconds(5))).Succeeded.Should().BeTrue();
+            (await PowerCfgProcessRunner.RunProcessAsync("cmd.exe", "/c echo warm", TimeSpan.FromSeconds(5), timeProvider: clock)
+                .WaitAsync(ManualProcessDeadline.HangGuard)).Succeeded.Should().BeTrue();
 
         using var current = System.Diagnostics.Process.GetCurrentProcess();
         GC.TryStartNoGCRegion(128 * 1024 * 1024).Should().BeTrue();
@@ -23,7 +26,8 @@ public class PowerCfgProcessRunnerHandleTests
             current.Refresh();
             var before = current.HandleCount;
             for (var i = 0; i < Runs; i++)
-                (await PowerCfgProcessRunner.RunProcessAsync("cmd.exe", "/c echo measured", TimeSpan.FromSeconds(5))).Succeeded.Should().BeTrue();
+                (await PowerCfgProcessRunner.RunProcessAsync("cmd.exe", "/c echo measured", TimeSpan.FromSeconds(5), timeProvider: clock)
+                    .WaitAsync(ManualProcessDeadline.HangGuard)).Succeeded.Should().BeTrue();
             current.Refresh();
             // Cost model: runtime process-wait registrations can retain about one handle per run until
             // GC (~Runs), while leaking both redirected pipes adds two more per run (>= 3 * Runs). The bound
@@ -49,9 +53,13 @@ public class PowerCfgProcessRunnerHandleTests
         var scheduler = new ManualTaskScheduler();
         PowerCfgProcessRunner.UseReaderSchedulerForTests(scheduler);
         using var current = System.Diagnostics.Process.GetCurrentProcess();
+        var clock = new ManualTimerTimeProvider();
         try
         {
-            var result = await PowerCfgProcessRunner.RunProcessAsync("powershell.exe", fixture.ParentArguments, TimeSpan.FromSeconds(2));
+            var run = PowerCfgProcessRunner.RunProcessAsync("powershell.exe", fixture.ParentArguments, TimeSpan.FromSeconds(2),
+                timeProvider: clock);
+            fixture.WaitParentExitedWithDescendantAlive(ManualProcessDeadline.HangGuard).Should().BeTrue();
+            var result = await ManualProcessDeadline.ExpireAsync(clock, run, TimeSpan.FromSeconds(2));
             result.FailureKind.Should().Be("cleanup-unconfirmed", "the readers never ran, so EOF was never observed");
             fixture.KillAndWait();
             GC.TryStartNoGCRegion(16 * 1024 * 1024).Should().BeTrue();
