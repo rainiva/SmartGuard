@@ -3,8 +3,13 @@ namespace SmartGuard.Engine.Infrastructure;
 public sealed class BrightnessService
 {
   private readonly WmiProbeProcess _probe;
+  private readonly TimeProvider _time;
   public BrightnessService() : this(WmiProbeProcess.Shared) { }
-  internal BrightnessService(WmiProbeProcess probe) => _probe = probe;
+  internal BrightnessService(WmiProbeProcess probe, TimeProvider? timeProvider = null)
+  {
+    _probe = probe;
+    _time = timeProvider ?? TimeProvider.System;
+  }
   public int GetBrightness() => GetBrightness(CancellationToken.None);
   public int GetBrightness(CancellationToken cancellationToken) => _probe.ReadBrightness(cancellationToken);
   public void SetBrightness(int level) => SetBrightness(level, CancellationToken.None);
@@ -25,9 +30,10 @@ public sealed class BrightnessService
       _probe.ReportRestoreDegraded("invalid-parameter", 0, budgetMs);
       return -1;
     }
-    var started = System.Diagnostics.Stopwatch.GetTimestamp();
-    using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    budget.CancelAfter(budgetMs);
+    // 总预算、重试间隔与耗时统计共用注入的 TimeProvider（单调时间），预算是否生效不取决于真实定时器的调度快慢。
+    var started = _time.GetTimestamp();
+    using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(budgetMs), _time);
+    using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
     var after = -1;
     try
     {
@@ -38,7 +44,7 @@ public sealed class BrightnessService
         // operation; an unverified write never counts as successful restoration.
         if (canMutate?.Invoke() == false) return -1;
         SetBrightness(targetLevel, budget.Token);
-        await Task.Delay(delayMs, budget.Token).ConfigureAwait(false);
+        await Task.Delay(TimeSpan.FromMilliseconds(delayMs), _time, budget.Token).ConfigureAwait(false);
         budget.Token.ThrowIfCancellationRequested();
         if (canMutate?.Invoke() == false) return -1;
         after = GetBrightness(budget.Token);
@@ -46,13 +52,13 @@ public sealed class BrightnessService
         if (after == targetLevel) return after;
       }
       _probe.ReportRestoreDegraded("restore-not-converged",
-        (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, budgetMs);
+        (long)_time.GetElapsedTime(started).TotalMilliseconds, budgetMs);
       return after;
     }
     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
     {
       _probe.ReportRestoreDegraded("budget-exhausted",
-        (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, budgetMs);
+        (long)_time.GetElapsedTime(started).TotalMilliseconds, budgetMs);
       return -1;
     }
   }
