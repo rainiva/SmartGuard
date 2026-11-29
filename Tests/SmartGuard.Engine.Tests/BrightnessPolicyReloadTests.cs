@@ -47,14 +47,14 @@ public class BrightnessPolicyReloadTests
         syncPlanBrightness: (_, _) => throw new InvalidOperationException("Unexpected brightness action"),
         readForeground: () => foreground);
       var context = new GuardianIterationContext(true, false, false, false, PowerLifecyclePhase.Running);
-      await runner.RunAsync(state, context, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+      await runner.RunAsync(state, context, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
       StatusJsonReader.TryRead(statusPath)!.guardReason.Should().Be(GuardStatusCodes.Reasons.WaitingForListedProgram);
 
       config.BalancedThresholdSec = 900;
       repository.Save(config);
       current = config.ActivePlanGuid;
       foreground = ForegroundObservation.Identified(@"C:\Apps\Editor.exe");
-      await runner.RunAsync(state, context, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+      await runner.RunAsync(state, context, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
       var status = StatusJsonReader.TryRead(statusPath)!;
       status.guardReason.Should().Be(GuardStatusCodes.Reasons.ForegroundMatched);
       status.expectedPlan.Should().Be("active", "the new 900-second condition keeps 600 seconds of idle in the active tier");

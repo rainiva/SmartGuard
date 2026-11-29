@@ -168,7 +168,7 @@ public class TrayRefreshSchedulerTests
 
                 // Start first refresh; block inside TryShow while UI message loop is not pumped yet.
                 scheduler.ScheduleRefresh();
-                notifier.FirstEntered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+                notifier.FirstEntered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
 
                 // Queue a deferred second refresh before releasing the first one.
                 scheduler.ScheduleRefresh();

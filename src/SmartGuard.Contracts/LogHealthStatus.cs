@@ -20,9 +20,10 @@ public static class LogHealthCodes
   public const string Failed = "failed";
   public const string Unknown = "unknown";
 
-  public static string TrustedCode(LogHealthStatus? health, DateTimeOffset nowUtc)
+  /// <param name="refreshIntervalSec">The enclosing status's declaration: health is published on the same cadence.</param>
+  public static string TrustedCode(LogHealthStatus? health, DateTimeOffset nowUtc, int? refreshIntervalSec = null)
   {
-    if (health is null || !GuardStatusFreshness.IsFresh(health.ObservedAtUtc.ToString("O"), nowUtc)
+    if (health is null || !GuardStatusFreshness.IsFresh(health.ObservedAtUtc.ToString("O"), nowUtc, refreshIntervalSec)
       || health.PrimaryWrittenLines < 0 || health.FallbackWrittenLines < 0 || health.LostLines < 0
       || health.DroppedNormal < 0 || health.DroppedHigh < 0 || health.DroppedByBackpressure < 0)
       return Unknown;

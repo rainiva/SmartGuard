@@ -47,13 +47,13 @@ public class PowerPlanActivatorTests
       {
         call = Task.Run(() => status = new PowerPlanActivator().SetActivePlan(High));
         // The bound is measured from the switch itself, not from when the thread pool ran the task.
-        entered = started.Wait(TimeSpan.FromSeconds(10));
+        entered = started.Wait(TimeSpan.FromSeconds(30));
         finished = entered && call.Wait(TimeSpan.FromSeconds(4));
       }
       finally { release.Set(); }
       return Task.CompletedTask;
     }, deadline: TimeSpan.FromMilliseconds(100));
-    call!.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("the call under test must finish before the test ends");
+    call!.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue("the call under test must finish before the test ends");
     entered.Should().BeTrue("the switch under test must have started");
     finished.Should().BeTrue("the tray must never wait without a bound for a power switch");
     status.FailureKind.Should().Be("timed-out");

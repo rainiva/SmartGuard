@@ -50,8 +50,18 @@ public static class Program
     Console.CancelKeyPress += (_, e) =>
     {
       e.Cancel = true;
+      loop.NoteStopReason(EngineExitReasons.ConsoleCancel);
       cts.Cancel();
     };
+    // ENGINE-INV-STOP-REQUEST: owned only after the single-instance lock, so a second Engine never claims it.
+    using var stopSignal = EngineStopSignal.TryCreateOwned(out var stopChannelFailure);
+    if (stopSignal is null) loop.NoteStopChannelUnavailable(stopChannelFailure);
+    using var stopRegistration = EngineStopRequests.Register(stopSignal, () =>
+    {
+      loop.NoteStopReason(EngineExitReasons.StopRequested);
+      // Unregister does not wait for an in-flight callback, so it may run after cts is disposed.
+      try { cts.Cancel(); } catch (ObjectDisposedException) { }
+    });
     try
     {
       loop.RunAsync(cts.Token).GetAwaiter().GetResult();

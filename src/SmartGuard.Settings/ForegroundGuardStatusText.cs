@@ -18,7 +18,7 @@ internal static class ForegroundGuardStatusText
 
   public static string Describe(StatusPayload? status, DateTimeOffset? nowUtc = null)
   {
-    if (status is null || !GuardStatusFreshness.IsFresh(status.timestamp, nowUtc ?? DateTimeOffset.UtcNow))
+    if (!GuardStatusFreshness.IsFresh(status, nowUtc ?? DateTimeOffset.UtcNow))
       return UnknownText;
 
     if (status.paused)
@@ -54,6 +54,8 @@ internal static class ForegroundGuardStatusText
     GuardHealthCodes.FailureKinds.CallPending => "电源服务调用一直未返回",
     GuardHealthCodes.FailureKinds.ApiError => "电源服务调用失败",
     GuardHealthCodes.FailureKinds.TimedOut => "电源服务调用超时",
+    GuardHealthCodes.FailureKinds.ApplyFailed => "电源计划切换一直失败",
+    GuardHealthCodes.FailureKinds.RoundError => "守护轮次持续异常",
     _ => "原因未知",
   };
 }

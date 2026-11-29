@@ -110,6 +110,27 @@ public class ForegroundGuardStatusTextTests
       .Should().Be($"守护已停工（自 {since.ToLocalTime():HH:mm}，电源服务调用一直未返回）");
   }
 
+  [Theory]
+  [InlineData(GuardHealthCodes.FailureKinds.ApplyFailed, "电源计划切换一直失败")]
+  [InlineData(GuardHealthCodes.FailureKinds.RoundError, "守护轮次持续异常")]
+  public void Stall_from_apply_failures_or_round_errors_names_its_cause(string kind, string text)
+  {
+    var since = new DateTimeOffset(2026, 9, 30, 11, 40, 0, TimeSpan.Zero);
+    var status = Fresh(GuardStatusCodes.Sources.Automatic, GuardStatusCodes.Reasons.PolicySelected);
+    status.guardHealth = new GuardHealthStatus(GuardHealthCodes.Stalled, since, kind);
+    ForegroundGuardStatusText.Describe(status, Now)
+      .Should().Be($"守护已停工（自 {since.ToLocalTime():HH:mm}，{text}）");
+  }
+
+  [Fact]
+  public void A_long_interval_status_between_refreshes_is_not_unknown()
+  {
+    var status = Fresh(reason: GuardStatusCodes.Reasons.PolicySelected, writtenAt: Now.AddMinutes(-10));
+    status.refreshIntervalSec = 600;
+    ForegroundGuardStatusText.Describe(status, Now).Should().NotBe(ForegroundGuardStatusText.UnknownText,
+      "Settings and Tray share one bound: three declared refresh intervals");
+  }
+
   [Fact]
   public void Healthy_guard_health_keeps_the_existing_reason_text()
   {

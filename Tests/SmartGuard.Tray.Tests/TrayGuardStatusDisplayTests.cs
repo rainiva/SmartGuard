@@ -209,6 +209,40 @@ public class TrayGuardStatusDisplayTests
       .Should().Be("计划: 平衡 | 50% 电池 | 亮度60% | 等待指定程序");
   }
 
+  // ---- STATUS-FRESH：长轮询间隔下按写者声明的刷新间隔判定，不误报失联 ----
+
+  [Fact]
+  public void A_long_interval_status_between_refreshes_is_neither_unavailable_nor_unguarded()
+  {
+    var now = DateTimeOffset.UtcNow;
+    var status = Status(GuardStatusCodes.Reasons.PolicySelected);
+    status.refreshIntervalSec = 600;
+    status.timestamp = now.AddMinutes(-10).ToString("O");
+    status.logHealth = new LogHealthStatus(LogHealthCodes.Healthy, now.AddMinutes(-10), 1, 0, 0, 0, 0, 0);
+
+    TrayGuardianRecoveryHandler.IsStatusUnavailable(status, now).Should().BeFalse(
+      "a 600 s interval refreshes every 10 minutes; staleness would trigger a false recovery and alert");
+    var state = new TrayDisplayState(() => now);
+    state.Apply(status).Should().BeTrue();
+    state.StatusLine.Should().Contain("守护中");
+    state.Tooltip.Should().NotContain("日志状态未知");
+  }
+
+  [Fact]
+  public void Clone_and_equality_both_carry_the_declared_refresh_interval()
+  {
+    var now = DateTimeOffset.UtcNow;
+    var state = new TrayDisplayState(() => now);
+    var status = Status(GuardStatusCodes.Reasons.PolicySelected);
+    status.refreshIntervalSec = 600;
+    status.timestamp = now.ToString("O");
+    state.Apply(status).Should().BeTrue();
+
+    state.Apply(status).Should().BeFalse("the stored clone must keep refreshIntervalSec for the equality check");
+    status.refreshIntervalSec = 60;
+    state.Apply(status).Should().BeTrue("a changed declaration changes when this status expires");
+  }
+
   private static StatusPayload Status(string? reason, string source = GuardStatusCodes.Sources.Automatic)
     => new()
     {

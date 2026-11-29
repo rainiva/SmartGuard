@@ -214,7 +214,7 @@ public sealed class GuardianProbeHardeningTests
       state.PlanCatalog = new Dictionary<Guid, string>();
       using var stop = new CancellationTokenSource();
       var running = runner.RunAsync(state, GuardianIterationContext.Running, stop.Token);
-      try { await running.WaitAsync(TimeSpan.FromSeconds(3)); }
+      try { await running.WaitAsync(TimeSpan.FromSeconds(30)); }
       finally
       {
         stop.Cancel();

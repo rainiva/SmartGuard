@@ -66,6 +66,29 @@ public class LoggingHealthPublishingTests
     finally { Directory.Delete(root, true); }
   }
 
+  [Fact]
+  public void Publisher_declares_its_real_refresh_interval_and_publishes_a_change_at_once()
+  {
+    var root = Path.Combine(Path.GetTempPath(), "sg-refresh-interval-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    try
+    {
+      var path = Path.Combine(root, "status.json");
+      var publisher = new StatusPublisher(path, new HealthClock());
+      StatusPayload Read() => JsonSerializer.Deserialize<StatusPayload>(File.ReadAllText(path))!;
+
+      publisher.NoteWaitInterval(15);
+      publisher.Publish(Payload("healthy", DateTimeOffset.UtcNow));
+      Read().refreshIntervalSec.Should().Be(60, "15 s rounds only write every 60 s when nothing changes");
+
+      // Same observation, new cadence: readers must learn the wider bound now, not 60 s later.
+      publisher.NoteWaitInterval(600);
+      publisher.Publish(Payload("healthy", DateTimeOffset.UtcNow));
+      Read().refreshIntervalSec.Should().Be(600);
+    }
+    finally { Directory.Delete(root, true); }
+  }
+
   private static StatusPayload Payload(string code, DateTimeOffset observed, long primary = 1, long lost = 0)
     => JsonSerializer.Deserialize<StatusPayload>(JsonSerializer.Serialize(new
     {

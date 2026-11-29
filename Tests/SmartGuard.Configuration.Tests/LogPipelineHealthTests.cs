@@ -48,11 +48,12 @@ public class LogPipelineHealthTests
   [Fact]
   public void TakeSnapshot_captures_current_diagnostics()
   {
-    var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count));
+    var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count), HangGuardOptions());
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.Normal, Event("line1"));
     pipeline.TryEnqueue(LogPriority.High, Event("line2"));
-    pipeline.FlushAsync().GetAwaiter().GetResult();
+    // Definite signal: the flush confirms both records; the 30 s bound only guards against a hang.
+    pipeline.FlushAsync().GetAwaiter().GetResult().Should().BeTrue();
 
     var health = new LogPipelineHealth();
     var snapshot = health.TakeSnapshot(pipeline);
@@ -93,7 +94,7 @@ public class LogPipelineHealthTests
   [Fact]
   public void TakeSnapshot_computes_rates_from_two_snapshots()
   {
-    var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count));
+    var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count), HangGuardOptions());
     pipeline.Start();
 
     var health = new LogPipelineHealth();

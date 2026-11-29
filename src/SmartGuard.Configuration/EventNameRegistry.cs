@@ -14,6 +14,7 @@ public static class EventNameRegistry
   // 内置事件名称预注册
   public const string AppStarted = nameof(AppStarted);
   public const string AppStopping = nameof(AppStopping);
+  public const string PreviousRunExited = nameof(PreviousRunExited);
   public const string PowerPlanSwitched = nameof(PowerPlanSwitched);
   public const string PowerSourceChanged = nameof(PowerSourceChanged);
   public const string HeartbeatTick = nameof(HeartbeatTick);
@@ -49,6 +50,7 @@ public static class EventNameRegistry
   {
     Register(AppStarted);
     Register(AppStopping);
+    Register(PreviousRunExited);
     Register(PowerPlanSwitched);
     Register(PowerSourceChanged);
     Register(HeartbeatTick);

@@ -42,7 +42,7 @@ public static class TrayStatusFormatter
   }
 
   private static string FormatLogHealthClause(StatusPayload status, DateTimeOffset? nowUtc)
-    => LogHealthCodes.TrustedCode(status.logHealth, nowUtc ?? DateTimeOffset.UtcNow) switch
+    => LogHealthCodes.TrustedCode(status.logHealth, nowUtc ?? DateTimeOffset.UtcNow, status.refreshIntervalSec) switch
     {
       LogHealthCodes.Healthy => string.Empty,
       LogHealthCodes.Degraded => " | 日志降级",
@@ -65,7 +65,7 @@ public static class TrayStatusFormatter
   private static string FormatGuardClause(StatusPayload status, DateTimeOffset? nowUtc)
   {
     if (status.paused) return string.Empty;
-    if (!GuardStatusFreshness.IsFresh(status.timestamp, nowUtc ?? DateTimeOffset.UtcNow))
+    if (!GuardStatusFreshness.IsFresh(status, nowUtc ?? DateTimeOffset.UtcNow))
       return string.Empty;
     if (GuardHealthCodes.IsStalled(status, nowUtc ?? DateTimeOffset.UtcNow))
       return FormatStall(status.guardHealth!);
@@ -100,6 +100,8 @@ public static class TrayStatusFormatter
     GuardHealthCodes.FailureKinds.CallPending => "电源服务调用一直未返回",
     GuardHealthCodes.FailureKinds.ApiError => "电源服务调用失败",
     GuardHealthCodes.FailureKinds.TimedOut => "电源服务调用超时",
+    GuardHealthCodes.FailureKinds.ApplyFailed => "电源计划切换一直失败",
+    GuardHealthCodes.FailureKinds.RoundError => "守护轮次持续异常",
     _ => "原因未知",
   };
 }

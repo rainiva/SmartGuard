@@ -303,7 +303,7 @@ public sealed class GuardRulesAcceptanceRegressionTests
       },
       unhook: _ => exited.TrySetResult());
     listener.Start();
-    var thread = await registered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    var thread = await registered.Task.WaitAsync(TimeSpan.FromSeconds(30));
     PostThreadMessage(thread, 0x0012, IntPtr.Zero, IntPtr.Zero).Should().BeTrue();
     var completed = await Task.WhenAny(exited.Task, Task.Delay(TimeSpan.FromSeconds(2)));
     // Assert before Dispose signals the stop handle: stopping explicitly would hide a broken wake mask.

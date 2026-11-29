@@ -22,6 +22,7 @@ public sealed class StatusPublisher
   private LogHealthStatus? _currentLogHealth;
   private long? _lastGuardWriteTimestamp;
   private long? _lastLogHealthWriteTimestamp;
+  private int? _refreshIntervalSec;
 
   public StatusPublisher(
     string statusPath,
@@ -30,10 +31,14 @@ public sealed class StatusPublisher
   {
     _statusPath = statusPath;
     _timeProvider = timeProvider ?? TimeProvider.System;
-    _maxStaleness = maxStaleness ?? TimeSpan.FromSeconds(60);
+    _maxStaleness = maxStaleness ?? TimeSpan.FromSeconds(GuardStatusFreshness.NoChangeRefreshSec);
     if (_maxStaleness <= TimeSpan.Zero)
       throw new ArgumentOutOfRangeException(nameof(maxStaleness));
   }
+
+  /// <summary>Records the loop's current wait; every publication declares the resulting real refresh interval.</summary>
+  public void NoteWaitInterval(int waitSeconds)
+    => _refreshIntervalSec = GuardStatusFreshness.RefreshIntervalSec(waitSeconds, _maxStaleness);
 
   public void Publish(StatusPayload payload)
   {
@@ -41,6 +46,7 @@ public sealed class StatusPublisher
     var effectiveLogHealth = payload.logHealth ?? _currentLogHealth;
     var snapshot = Clone(payload);
     snapshot.logHealth = effectiveLogHealth;
+    snapshot.refreshIntervalSec = _refreshIntervalSec;
     PublishCore(snapshot, isGuardObservation: true);
     _currentLogHealth = effectiveLogHealth;
     _latestGuardPayload = snapshot;
@@ -147,6 +153,7 @@ public sealed class StatusPublisher
       && a.foregroundEventsAvailable == b.foregroundEventsAvailable
       && !HealthMeaningfullyChanged(a.logHealth, b.logHealth)
       && Equals(a.guardHealth, b.guardHealth)
+      && a.refreshIntervalSec == b.refreshIntervalSec
       && a.notificationEvent?.id == b.notificationEvent?.id;
   }
 
@@ -166,7 +173,7 @@ public sealed class StatusPublisher
     lastExternalChange = payload.lastExternalChange, operationId = payload.operationId,
     guardSource = payload.guardSource, guardReason = payload.guardReason,
     foregroundEventsAvailable = payload.foregroundEventsAvailable, logHealth = payload.logHealth,
-    guardHealth = payload.guardHealth,
+    guardHealth = payload.guardHealth, refreshIntervalSec = payload.refreshIntervalSec,
     notificationEvent = payload.notificationEvent is null ? null : new NotificationEvent
     {
       id = payload.notificationEvent.id, kind = payload.notificationEvent.kind,

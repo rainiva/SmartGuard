@@ -5,7 +5,8 @@ public static class LogEventChannels
   public static string ForEventName(string eventName)
     => eventName switch
     {
-      EventNameRegistry.AppStarted or EventNameRegistry.AppStopping => LogChannelRegistry.Lifecycle,
+      EventNameRegistry.AppStarted or EventNameRegistry.AppStopping
+        or EventNameRegistry.PreviousRunExited => LogChannelRegistry.Lifecycle,
       EventNameRegistry.PowerSuspendObserved
         or EventNameRegistry.PowerResumeObserved => LogChannelRegistry.Lifecycle,
       EventNameRegistry.PowerPlanSwitched

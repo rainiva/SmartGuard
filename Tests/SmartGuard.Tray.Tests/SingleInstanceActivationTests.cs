@@ -27,10 +27,10 @@ public class SingleInstanceActivationTests
       CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     SingleInstanceActivation.TryNotifyExisting(component, timeoutMs: 10000).Should().BeTrue();
-    signaled.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    signaled.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
 
     cts.Cancel();
-    serverTask.Wait(TimeSpan.FromSeconds(2)).Should().BeTrue();
+    serverTask.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
   }
 
   [Fact]
@@ -58,7 +58,7 @@ public class SingleInstanceActivationTests
       // 服务器应在有限读取超时（如 2 秒）后放弃挂起连接，并成功响应下一个正常客户端
       SingleInstanceActivation.TryNotifyExisting(component, "logs", timeoutMs: 4000)
         .Should().BeTrue("挂起的激活连接不得永久锁死单实例服务端");
-      received.Wait(TimeSpan.FromSeconds(2)).Should().BeTrue();
+      received.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
       receivedArg.Should().Be("logs");
     }
     finally

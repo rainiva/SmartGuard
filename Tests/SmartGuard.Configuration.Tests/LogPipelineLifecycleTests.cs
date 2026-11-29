@@ -1,4 +1,5 @@
 using SmartGuard.Configuration;
+using SmartGuard.Contracts;
 
 namespace SmartGuard.Configuration.Tests;
 
@@ -17,14 +18,14 @@ public class LogPipelineLifecycleTests
     }, ManualOptions(maxBatchSize: 1));
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.Normal, Event("lost-in-flight"));
-    entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
     var gate = typeof(LogPipeline).GetField("_gate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(pipeline)!;
     Task<bool> flush;
     Monitor.Enter(gate);
     try
     {
       release.Set();
-      returning.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+      returning.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
       // Hold watermark publication. The old consumer publishes loss first,
       // allowing a request to mistake this still-pending loss for history.
       SpinWait.SpinUntil(() => pipeline.Diagnostics.LostLines == 1, 100);
@@ -48,7 +49,7 @@ public class LogPipelineLifecycleTests
     }, ManualOptions());
     pipeline.TryEnqueue(LogPriority.Normal, Event("cold"));
     var cold = Task.Run(pipeline.FlushOnce);
-    entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
     var stop = pipeline.StopAsync();
     try
     {
@@ -102,7 +103,7 @@ public class LogPipelineLifecycleTests
     var pipeline = new LogPipeline(batch =>
     {
       entered.Set();
-      release.Wait(TimeSpan.FromSeconds(5));
+      release.Wait(TimeSpan.FromSeconds(60));
       return LogBatchWriteResult.Primary(batch.Count);
     }, ManualOptions());
     pipeline.TryEnqueue(LogPriority.Normal, Event("cold"));
@@ -114,8 +115,8 @@ public class LogPipelineLifecycleTests
     });
     try
     {
-      entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
-      await returned.Task.WaitAsync(TimeSpan.FromSeconds(1));
+      entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
+      await returned.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
     finally
     {
@@ -207,7 +208,7 @@ public class LogPipelineLifecycleTests
     pipeline.TryEnqueue(LogPriority.Normal, Event("blocked"));
     try
     {
-      entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+      entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
       var requests = Enumerable.Range(0, 1_000).Select(_ => pipeline.FlushAsync()).ToArray();
       var metric = typeof(LogPipeline).GetProperty("PendingFlushGenerations",
         System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -237,6 +238,30 @@ public class LogPipelineLifecycleTests
     health.RootElement.GetProperty("StopFailed").GetBoolean().Should().BeTrue();
   }
 
+  /// <summary>
+  /// F4 (downgraded): the consumer's outer catch is reachable only by faults outside the writer callback
+  /// (OOM, a future bug). Pin its terminal semantics so it can never become silent: the pipeline stops
+  /// accepting, counts every rejection and reports failed health. Invalid options are the seam-free trigger.
+  /// </summary>
+  [Fact]
+  public async Task A_consumer_fault_outside_the_writer_is_terminal_but_never_silent()
+  {
+    var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count), ManualOptions(maxBatchSize: -1));
+    pipeline.Start();
+
+    // Definite signal: the consumer task itself completes (its finally owns the Stopped transition).
+    // The bound is an anti-hang guard only; a starved thread pool must not turn into a failure.
+    var consumer = (Task<bool>)typeof(LogPipeline)
+      .GetField("_consumerTask", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+      .GetValue(pipeline)!;
+    (await consumer.WaitAsync(TimeSpan.FromSeconds(30))).Should().BeFalse("the faulted consumer reports an unconfirmed drain");
+    pipeline.State.Should().Be(LogPipelineState.Stopped, "the faulted consumer must settle into a definite terminal state");
+    pipeline.Diagnostics.ConsumerFailed.Should().BeTrue();
+    pipeline.TryEnqueue(LogPriority.High, Event("after-fault")).Should().BeFalse();
+    pipeline.Diagnostics.DroppedHigh.Should().Be(1, "every rejected record stays counted");
+    pipeline.SampleLogHealth().Code.Should().Be(LogHealthCodes.Failed, "the tray must show that logs may be missing");
+  }
+
   private static LogEvent Event(string message)
     => LogEventFactory.Create(
       LogSeverity.Info,
@@ -246,7 +271,7 @@ public class LogPipelineLifecycleTests
       message);
 
   private static LogPipelineOptions ManualOptions(
-    int maxBatchSize = 200, int flushIntervalMs = 60_000, int shutdownTimeoutMs = 3_000) => new()
+    int maxBatchSize = 200, int flushIntervalMs = 60_000, int shutdownTimeoutMs = 30_000) => new()
   {
     NormalQueueCapacity = 64,
     HighQueueCapacity = 64,

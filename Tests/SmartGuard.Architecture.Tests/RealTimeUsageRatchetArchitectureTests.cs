@@ -52,7 +52,7 @@ public class RealTimeUsageRatchetArchitectureTests
     ["Tests/SmartGuard.Engine.PerformanceTests/EnginePerformanceTests.cs"] = 3,
     ["Tests/SmartGuard.Engine.PerformanceTests/PerformanceTestEngineLifecycle.cs"] = 1,
     ["Tests/SmartGuard.Engine.Tests/ForegroundGuardIntegrationTests.cs"] = 4,
-    ["Tests/SmartGuard.Engine.Tests/GuardianLoopStartupInitializationTests.cs"] = 2,
+    ["Tests/SmartGuard.Engine.Tests/GuardianLoopStartupInitializationTests.cs"] = 1,
     ["Tests/SmartGuard.Engine.Tests/GuardRulesAcceptanceRegressionTests.cs"] = 1,
     ["Tests/SmartGuard.Engine.Tests/PowerSchemeTestScope.cs"] = 1,
     ["Tests/SmartGuard.Engine.Tests/TestTaskSettle.cs"] = 1,

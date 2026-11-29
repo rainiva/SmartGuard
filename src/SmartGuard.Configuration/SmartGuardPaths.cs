@@ -11,6 +11,7 @@ public static class SmartGuardPaths
   public const string SettingsExeFileName = "SmartGuard.Settings.exe";
   public const string CliExeFileName = "SmartGuard.Cli.exe";
   public const string InitMarkerFileName = ".SmartGuard.initialized";
+  public const string EngineExitMarkerFileName = ".SmartGuard.engine-exit";
   public const string ElevationDeclinedMarkerFileName = ".SmartGuard.elevation-declined";
   public const string BrandIconFileName = "SmartGuard.ico";
   public const string BrandToastIconFileName = "SmartGuard-toast.png";
@@ -32,6 +33,7 @@ public static class SmartGuardPaths
   public static string SettingsExe(string root) => Path.Combine(root, "bin", SettingsExeFileName);
   public static string CliExe(string root) => Path.Combine(root, "bin", CliExeFileName);
   public static string InitMarkerFile(string root) => Path.Combine(root, InitMarkerFileName);
+  public static string EngineExitMarkerFile(string root) => Path.Combine(root, EngineExitMarkerFileName);
   public static string ElevationDeclinedMarkerFile(string root) => Path.Combine(root, ElevationDeclinedMarkerFileName);
   public static string BrandIconFile(string root) => Path.Combine(root, "bin", BrandIconFileName);
   public static string BrandToastIconFile(string root) => Path.Combine(root, "bin", BrandToastIconFileName);
