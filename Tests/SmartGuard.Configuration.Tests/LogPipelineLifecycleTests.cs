@@ -176,12 +176,19 @@ public class LogPipelineLifecycleTests
   [Fact]
   public async Task Flush_once_cannot_compete_with_running_single_reader()
   {
-    var calls = 0;
-    var pipeline = new LogPipeline(batch => { Interlocked.Increment(ref calls); return LogBatchWriteResult.Primary(batch.Count); }, ManualOptions());
+    // 运行中的消费者自行写入是合法的（它何时被调度不受测试控制）；被测的是 FlushOnce 的调用方
+    // 不得与消费者竞争读队列，所以只统计发生在调用方线程上的写入。
+    var callerThread = Environment.CurrentManagedThreadId;
+    var callerWrites = 0;
+    var pipeline = new LogPipeline(batch =>
+    {
+      if (Environment.CurrentManagedThreadId == callerThread) Interlocked.Increment(ref callerWrites);
+      return LogBatchWriteResult.Primary(batch.Count);
+    }, ManualOptions());
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.Normal, Event("owned"));
     pipeline.FlushOnce().Should().BeFalse("only the running consumer owns queue reads");
-    Volatile.Read(ref calls).Should().Be(0);
+    Volatile.Read(ref callerWrites).Should().Be(0, "FlushOnce must not write on its caller while the consumer runs");
     await pipeline.StopAsync();
   }
 
