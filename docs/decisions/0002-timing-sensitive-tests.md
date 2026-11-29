@@ -1,6 +1,6 @@
 # ADR 0002：依赖真实进程时序与耗时预算的测试（C 类）如何根治
 
-**状态：** 提议（待用户确认后实施）
+**状态：** 已接受（2026-11-29 用户确认；F3-1 至 F3-4 已实施，CI 定时作业待合并后验证）
 **日期：** 2026-11-29
 **关联：** [核心守护可靠性收敛计划](../implementation-plans/2026-11-29-reliability-convergence-plan.md) §3（F3）；[ARCHITECTURE-CONTRACT.md](../ARCHITECTURE-CONTRACT.md) `PWR-NATIVE-PROBE-ISOLATION`、`PWR-INV-CLEANUP-REOPEN`、`NO-RETRY-GREEN`、`STABILITY-CPU-LOAD`
 
@@ -105,6 +105,17 @@
 | F3-2 | C1 用例逐组改写（描述符/管道、输出上限、取消、句柄释放、`UnconfirmedChild` 语义） | 每组一个提交；负载门禁（`-CpuLoadProcesses 12`）下全项目连续 6 次，C1 用例 0 失败 |
 | F3-3 | C2 拆分：耗时断言迁入 `Category=Performance`；CI 定时作业接通 `nightly` | 正确性断言留在 full 且通过；nightly 作业在 CI 上至少运行一次并上传结果 |
 | F3-4 | 契约更新：进程运行器时间源；`nightly` 层的运行位置与口径 | 契约与架构测试同步 |
+
+## 实施结果（2026-11-29）
+
+| 步骤 | 结果 |
+|---|---|
+| F3-1 | 进程运行器截止时间、250ms 收尾等待与耗时统计改走注入时钟；行为 RED（真实 1 秒后即超时返回）→ GREEN；反向变异（截止改回真实时钟）失败 |
+| F3-2 | C1 用例改为“先等真实信号、再推进虚拟时间”；反向变异（管道未 EOF 判为 confirmed）使 5 个用例失败。负载门禁（12 负载进程、Configuration 全项目 6 次）下进程运行器用例失败次数由 26 降为 0，6 次中 2 次全项目通过（此前 0 次） |
+| F3-3 | `UnconfirmedChild`、正则、托盘启动的耗时预算迁入 `Category=Performance`，正确性断言另立用例留在 full；亮度“预算约束不理会取消的执行者”改为推进虚拟预算 |
+| F3-4 | 契约新增 `PERF-TIER-SCHEDULED`，进程运行器时间源写入 `PWR-NATIVE-PROBE-ISOLATION`；`performance-nightly` 定时作业已加入工作流，**CI 实际运行：NOT RUN**（定时触发只在默认分支生效） |
+
+仍待处理（不属于 C 类）：负载复测中出现的 `TestTaskSettleTests.A_timed_out_task_keeps_its_resources_until_it_ends`、`StructuredLogPipelineTests.StopAsync_drains_typed_event_queue_and_rejects_new_events`、`LogPipelineLifecycleTests.Flush_once_cannot_compete_with_running_single_reader`，疑似 B 类，按 F2 规则逐项处理。
 
 ## 兼容性
 
