@@ -35,7 +35,7 @@ public sealed class LogPipeline
   private bool _congested;
   private long _rejectionSerial, _sampledRejections;
   private long _consumerWakeCount;
-  private System.Timers.Timer? _healthTimer;
+  private ITimer? _healthTimer;
 
   internal long ConsumerWakeCountForTests => Interlocked.Read(ref _consumerWakeCount);
 
@@ -193,11 +193,8 @@ public sealed class LogPipeline
   public void StartHealthReporting(LogPipelineHealth health, TimeSpan interval)
   {
     StopHealthReporting();
-    var timer = new System.Timers.Timer(interval.TotalMilliseconds)
-    {
-      AutoReset = true,
-    };
-    timer.Elapsed += (_, _) =>
+    // 与管线其余计时共用注入的 TimeProvider：先以停用状态创建，登记后再启用。
+    var timer = _time.CreateTimer(_ =>
     {
       if (State != LogPipelineState.Running)
         return;
@@ -212,10 +209,10 @@ public sealed class LogPipeline
       {
         // 健康报告异常绝不影响管线主路径
       }
-    };
+    }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     var previous = Interlocked.Exchange(ref _healthTimer, timer);
     DisposeHealthTimer(previous);
-    timer.Enabled = true;
+    timer.Change(interval, interval);
   }
 
   public void StopHealthReporting()
@@ -224,10 +221,10 @@ public sealed class LogPipeline
     DisposeHealthTimer(timer);
   }
 
-  private static void DisposeHealthTimer(System.Timers.Timer? timer)
+  private static void DisposeHealthTimer(ITimer? timer)
   {
     if (timer is null) return;
-    try { timer.Enabled = false; } catch { /* 忽略停用竞争 */ }
+    try { timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); } catch { /* 忽略停用竞争 */ }
     try { timer.Dispose(); } catch { /* 忽略重复释放竞争 */ }
   }
 

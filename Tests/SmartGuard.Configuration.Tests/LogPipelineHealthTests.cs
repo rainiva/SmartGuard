@@ -112,48 +112,55 @@ public class LogPipelineHealthTests
   [Fact]
   public async Task StartHealthReporting_emits_structured_health_event_after_interval()
   {
+    // 时间只由注入时钟推进；“写入完成”由 FlushAsync 确认，不依赖真实等待或线程池调度时机。
+    var clock = new ManualTimerTimeProvider();
     var writtenEvents = new System.Collections.Concurrent.ConcurrentQueue<LogEvent>();
     var pipeline = new LogPipeline(batch =>
     {
       foreach (var logEvent in batch)
         writtenEvents.Enqueue(logEvent);
       return LogBatchWriteResult.Primary(batch.Count);
-    });
+    }, HangGuardOptions(), clock);
     pipeline.Start();
+    pipeline.StartHealthReporting(new LogPipelineHealth(), TimeSpan.FromMinutes(5));
 
-    var health = new LogPipelineHealth();
-    pipeline.StartHealthReporting(health, TimeSpan.FromMilliseconds(100));
+    clock.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromTicks(1));
+    (await pipeline.FlushAsync()).Should().BeTrue();
+    writtenEvents.Should().NotContain(logEvent => logEvent.EventName == EventNameRegistry.PipelineHealthSampled,
+      "the interval has not elapsed on the injected clock");
 
-    await Task.Delay(1000);
-
-    pipeline.StopHealthReporting();
-    pipeline.StopAsync().GetAwaiter().GetResult();
-
-    pipeline.Diagnostics.WrittenLines.Should().BeGreaterThanOrEqualTo(2);
-    writtenEvents.Should().Contain(logEvent =>
+    clock.Advance(TimeSpan.FromTicks(1));
+    (await pipeline.FlushAsync()).Should().BeTrue();
+    writtenEvents.Should().ContainSingle(logEvent =>
       logEvent.EventName == EventNameRegistry.PipelineHealthSampled
       && logEvent.Component == LogComponentRegistry.Configuration
       && logEvent.Channel == LogChannelRegistry.Diagnostics);
+
+    pipeline.StopHealthReporting();
+    (await pipeline.StopAsync()).Should().BeTrue();
   }
 
   [Fact]
   public async Task StopHealthReporting_halts_emission()
   {
-    var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count));
+    var clock = new ManualTimerTimeProvider();
+    var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count), HangGuardOptions(), clock);
     pipeline.Start();
+    pipeline.StartHealthReporting(new LogPipelineHealth(), TimeSpan.FromMinutes(5));
 
-    var health = new LogPipelineHealth();
-    pipeline.StartHealthReporting(health, TimeSpan.FromMilliseconds(100));
-    await Task.Delay(300);
-
+    clock.Advance(TimeSpan.FromMinutes(5));
+    (await pipeline.FlushAsync()).Should().BeTrue();
     var enqueuedBeforeStop = pipeline.Diagnostics.Enqueued;
+    enqueuedBeforeStop.Should().Be(1);
+
     pipeline.StopHealthReporting();
+    clock.ActiveTimerCount.Should().Be(0);
+    clock.Advance(TimeSpan.FromMinutes(30));
 
-    await Task.Delay(500);
-
-    var enqueuedAfterStop = pipeline.Diagnostics.Enqueued;
-    (enqueuedAfterStop - enqueuedBeforeStop).Should().BeLessThanOrEqualTo(1);
-
-    pipeline.StopAsync().GetAwaiter().GetResult();
+    pipeline.Diagnostics.Enqueued.Should().Be(enqueuedBeforeStop);
+    (await pipeline.StopAsync()).Should().BeTrue();
   }
+
+  // 30 秒只作防挂死兜底；正常路径由 FlushAsync 的完成信号决定，不靠等待时长判断对错。
+  private static LogPipelineOptions HangGuardOptions() => new() { ShutdownTimeoutMs = 30_000 };
 }
