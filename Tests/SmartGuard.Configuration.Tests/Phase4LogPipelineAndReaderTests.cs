@@ -123,28 +123,35 @@ public class Phase4LogPipelineAndReaderTests : IDisposable
     lockField.Should().NotBeNull();
     var syncObj = lockField!.GetValue(ring)!;
 
+    // 专用线程而非 Task.Run：结果不依赖线程池是否能及时调度。
+    // 持锁线程直到 finally 才释放（远长于兜底时限），若 Drain 无界等锁，必然在兜底时限内无法返回。
+    var hangGuard = TimeSpan.FromSeconds(30);
     using var lockEntered = new ManualResetEventSlim(false);
     using var releaseLock = new ManualResetEventSlim(false);
-    var blocker = Task.Run(() =>
+    var blocker = new Thread(() =>
     {
       lock (syncObj)
       {
         lockEntered.Set();
-        releaseLock.Wait(TimeSpan.FromSeconds(5));
+        releaseLock.Wait(hangGuard * 2);
       }
-    });
+    }) { IsBackground = true };
+    blocker.Start();
 
     try
     {
-      lockEntered.Wait(TimeSpan.FromSeconds(2)).Should().BeTrue();
-      var drainTask = Task.Run(() => ring.Drain());
-      drainTask.Wait(TimeSpan.FromSeconds(1)).Should().BeTrue(
+      lockEntered.Wait(hangGuard).Should().BeTrue();
+      IReadOnlyList<string>? drained = null;
+      var drainer = new Thread(() => drained = ring.Drain()) { IsBackground = true };
+      drainer.Start();
+      drainer.Join(hangGuard).Should().BeTrue(
         "崩溃路径上另一线程持锁挂起时，Drain 必须有界放弃而非永久死锁，以确保后续 CrashLogWriter.Write 能够落盘");
+      drained.Should().BeEmpty("锁被占用时 Drain 应放弃快照而不是等到持锁者释放");
     }
     finally
     {
       releaseLock.Set();
-      blocker.Wait(TimeSpan.FromSeconds(3));
+      blocker.Join(hangGuard);
     }
   }
 
