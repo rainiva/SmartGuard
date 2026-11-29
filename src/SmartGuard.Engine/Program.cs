@@ -50,6 +50,7 @@ public static class Program
     Console.CancelKeyPress += (_, e) =>
     {
       e.Cancel = true;
+      loop.NoteStopReason(EngineExitReasons.ConsoleCancel);
       cts.Cancel();
     };
     try

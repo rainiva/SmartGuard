@@ -91,6 +91,8 @@ public sealed class GuardianLoopStartupInitializationTests
       var cfg = GuardConfig.CreateDefault(root);
       cfg.Paused = true;
       new GuardConfigRepository(configPath).Save(cfg);
+      // The previous Engine was killed: its status remains, but it never wrote an exit marker.
+      File.WriteAllText(statusPath, "{\"enginePid\":4242,\"timestamp\":\"2026-11-28T00:00:00.0000000+00:00\"}");
 
       var native = new FakePowrProfNative();
       await PowerSchemeTestScope.WithNative(native, async () =>
@@ -102,7 +104,7 @@ public sealed class GuardianLoopStartupInitializationTests
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
         while (DateTime.UtcNow < deadline && !runTask.IsCompleted)
         {
-          if (StatusJsonReader.TryRead(statusPath) is not null) break;
+          if (StatusJsonReader.TryRead(statusPath)?.enginePid == Environment.ProcessId) break;
           await Task.Delay(50);
         }
 
@@ -113,6 +115,13 @@ public sealed class GuardianLoopStartupInitializationTests
         var logContent = File.Exists(mainLog) ? File.ReadAllText(mainLog) : string.Empty;
         logContent.Should().Contain(EventNameRegistry.AppStopping);
         logContent.Should().NotContain(EventNameRegistry.IterationError);
+
+        // Startup attributes the previous run; the clean stop leaves a marker for the next start.
+        var attribution = logContent.Split('\n').Single(line => line.Contains($"\"eventName\":\"{EventNameRegistry.PreviousRunExited}\""));
+        attribution.Should().Contain("\"severity\":\"Warn\"").And.Contain("\"exitKind\":\"unclean\"").And.Contain("\"previousPid\":4242");
+        var exit = EngineExitRecord.Classify(SmartGuardPaths.EngineExitMarkerFile(root), Environment.ProcessId);
+        exit.Kind.Should().Be(PreviousRunExitKind.Clean);
+        exit.Reason.Should().Be(EngineExitReasons.Cancelled);
       });
     }
     finally { Directory.Delete(root, true); }

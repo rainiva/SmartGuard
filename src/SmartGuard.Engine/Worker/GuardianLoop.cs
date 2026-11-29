@@ -34,6 +34,7 @@ public sealed partial class GuardianLoop
   private readonly GuardianCycleCoordinator _cycleCoordinator;
   private readonly TimeProvider _observationTime;
   private readonly IReadOnlyList<string> _supplementalMaintenancePaths;
+  private readonly string _statusPath;
   private bool _powerCfgBrightnessSupported;
 
   public GuardianLoop(
@@ -58,6 +59,7 @@ public sealed partial class GuardianLoop
     IReadOnlyList<string>? supplementalMaintenancePaths = null)
   {
     _rootPath = rootPath;
+    _statusPath = statusPath;
     _observationTime = timeProvider ?? TimeProvider.System;
     _idleTracker = new IdleTracker(_observationTime);
     _heartbeatSchedule = new HeartbeatSchedule(_observationTime);
@@ -127,6 +129,8 @@ public sealed partial class GuardianLoop
       EnsureConfigExists();
       var config = LoadConfig();
       WriteLog(config, LogLevel.Info, "守护服务已启动", EventNameRegistry.AppStarted);
+      // Before the first publication overwrites the previous run's enginePid.
+      LogPreviousRunExit(config);
       // Before the guardian loop and before power notifications: no concurrent round exists yet.
       RunStartupInitialization(config);
 
@@ -167,6 +171,7 @@ public sealed partial class GuardianLoop
     }
     finally
     {
+      if (cancellationToken.IsCancellationRequested) WriteExitMarker();
       // 归属契约：监听归 GuardianLoop 启动/停止/等待退出——循环退出（含取消与异常路径）
       // 必须卸载 hook 并等待监听线程退出，不得留下回调写入协调器状态。
       StopForegroundListener();
