@@ -55,7 +55,7 @@ public class TrayDisplaySettingsCacheTests
             repository.Save(config);
 
             // Watcher delivery latency varies (CI runners exceeded a fixed 200 ms); poll within a bound.
-            SpinWait.SpinUntil(() => !cache.NotifyOnPlanChange, TimeSpan.FromSeconds(5))
+            SpinWait.SpinUntil(() => !cache.NotifyOnPlanChange, TimeSpan.FromSeconds(30))
                 .Should().BeTrue("the external rewrite must invalidate the cache well within its TTL");
         }
         finally

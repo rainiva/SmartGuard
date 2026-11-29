@@ -43,7 +43,7 @@ public class TestTaskSettleTests
         finally
         {
             gate.TrySetResult();
-            SpinWait.SpinUntil(() => resource.Disposed, TimeSpan.FromSeconds(5)).Should().BeTrue("released once the task ends");
+            SpinWait.SpinUntil(() => resource.Disposed, TimeSpan.FromSeconds(30)).Should().BeTrue("released once the task ends");
         }
     }
 

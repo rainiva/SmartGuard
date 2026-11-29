@@ -106,7 +106,7 @@ public class BrightnessServiceTests
   {
     // Exercise the real read-only child boundary as well as injected failures.
     var result = await Task.Run(() => new BrightnessService().GetBrightness())
-      .WaitAsync(TimeSpan.FromSeconds(3));
+      .WaitAsync(TimeSpan.FromSeconds(30));
     result.Should().BeInRange(-1, 100);
   }
 

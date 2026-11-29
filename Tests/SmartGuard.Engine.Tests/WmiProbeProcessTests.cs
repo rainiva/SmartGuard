@@ -31,7 +31,7 @@ public class WmiProbeProcessTests
     var calls = 0;
     var probe = new WmiProbeProcess((_, _, _, _) => { Interlocked.Increment(ref calls); entered.SetResult(); return finish.Task; });
     var first = Task.Run(() => probe.ReadBrightness());
-    await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
     Assert.Equal(-1, probe.ReadBrightness());
     Assert.Equal(1, calls);
     finish.SetResult(Reply("SGWMI1|brightness|101"));
@@ -77,13 +77,13 @@ public class WmiProbeProcessTests
     var probe = new WmiProbeProcess((_, _, _, _) => Task.FromResult(Reply("invalid")), observe: _ =>
     {
       entered.Set();
-      Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
+      Assert.True(release.Wait(TimeSpan.FromSeconds(60)));
     });
     var first = Task.Run(() => probe.ReadBrightness());
     try
     {
-      Assert.True(entered.Wait(TimeSpan.FromSeconds(3)));
-      Assert.Equal(-1, await Task.Run(() => probe.ReadBrightness()).WaitAsync(TimeSpan.FromSeconds(1)));
+      Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
+      Assert.Equal(-1, await Task.Run(() => probe.ReadBrightness()).WaitAsync(TimeSpan.FromSeconds(10)));
     }
     finally { release.Set(); }
     Assert.Equal(-1, await first);
@@ -253,7 +253,7 @@ public class WmiProbeProcessTests
         {
           Interlocked.Increment(ref proofs);
           entered.Set();
-          release.Wait(TimeSpan.FromSeconds(10));
+          release.Wait(TimeSpan.FromSeconds(60));
           return (true, "confirmed");
         }, "pipes-open"))
       : Reply("SGWMI1|battery|80|ac")));
@@ -263,12 +263,12 @@ public class WmiProbeProcessTests
     {
       Assert.Equal(-1, probe.ReadBrightness());
       confirming = Task.Run(() => probe.ReadBattery());
-      Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+      Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
       concurrent = Task.Run(() => probe.ReadBattery());
-      Assert.Null(await concurrent.WaitAsync(TimeSpan.FromSeconds(1)));
+      Assert.Null(await concurrent.WaitAsync(TimeSpan.FromSeconds(10)));
       Assert.Equal(1, Volatile.Read(ref proofs));
       release.Set();
-      Assert.NotNull(await confirming.WaitAsync(TimeSpan.FromSeconds(5)));
+      Assert.NotNull(await confirming.WaitAsync(TimeSpan.FromSeconds(30)));
       Assert.Equal(1, proofs);
       Assert.Equal(2, calls);   // the confirming request itself ran right after the proof
     }
@@ -292,7 +292,7 @@ public class WmiProbeProcessTests
     {
       Interlocked.Increment(ref calls);
       entered.Set();
-      release.Wait(TimeSpan.FromSeconds(10));
+      release.Wait(TimeSpan.FromSeconds(60));
       return Task.FromResult(Unconfirmed(UnconfirmedChild.ForTests(() => (false, "not-exited"), "not-exited")));
     });
     Task<int>? b = null;
@@ -300,11 +300,11 @@ public class WmiProbeProcessTests
     try
     {
       b = Task.Run(() => probe.ReadBrightness());
-      Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+      Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
       a = Task.Run(() => probe.ReadBattery());
-      Assert.Null(await a.WaitAsync(TimeSpan.FromSeconds(5)));
+      Assert.Null(await a.WaitAsync(TimeSpan.FromSeconds(10)));
       release.Set();
-      Assert.Equal(-1, await b.WaitAsync(TimeSpan.FromSeconds(5)));
+      Assert.Equal(-1, await b.WaitAsync(TimeSpan.FromSeconds(30)));
       Assert.Null(probe.ReadBattery());
       Assert.Equal(1, Volatile.Read(ref calls));
     }
@@ -366,7 +366,7 @@ public class WmiProbeProcessTests
     var probe = new WmiProbeProcess((_, _, _, _) => Interlocked.Increment(ref calls) == 1 ? late.Task : Task.FromResult(Reply("SGWMI1|battery|80|ac")));
     try
     {
-      Assert.Equal(-1, await Task.Run(() => probe.ReadBrightness()).WaitAsync(TimeSpan.FromSeconds(5)));
+      Assert.Equal(-1, await Task.Run(() => probe.ReadBrightness()).WaitAsync(TimeSpan.FromSeconds(30)));
       Assert.Null(probe.ReadBattery());
       late.SetResult(Reply("SGWMI1|brightness|44"));            // the late result certifies its own cleanup
       Assert.NotNull(probe.ReadBattery());

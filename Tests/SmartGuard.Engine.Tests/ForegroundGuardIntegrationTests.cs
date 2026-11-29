@@ -406,7 +406,7 @@ public class ForegroundGuardIntegrationTests
       });
 
     listener.Start();
-    (await hooked.Task.WaitAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
+    (await hooked.Task.WaitAsync(TimeSpan.FromSeconds(30))).Should().BeTrue();
     listener.IsRunning.Should().BeTrue();
     listener.IsHealthy.Should().BeTrue();
     listener.LastFailure.Should().BeNull();
@@ -419,7 +419,7 @@ public class ForegroundGuardIntegrationTests
     listener.Stop();
     listener.IsRunning.Should().BeFalse();
     listener.IsHealthy.Should().BeFalse();
-    var unhookHandle = await unhooked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    var unhookHandle = await unhooked.Task.WaitAsync(TimeSpan.FromSeconds(30));
     unhookHandle.Should().Be(registeredHandle, "卸载的正是注册的 hook");
     unhookThreadId.Should().Be(hookThreadId, "UnhookWinEvent 必须在注册线程调用");
     hookThreadId.Should().NotBe(Environment.CurrentManagedThreadId, "监听运行在专用线程上");

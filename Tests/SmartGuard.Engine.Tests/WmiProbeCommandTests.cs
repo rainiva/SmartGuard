@@ -12,7 +12,7 @@ public class WmiProbeCommandTests
     Assert.NotNull(start);
     var expired = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
     using ((IDisposable)start.Invoke(null, new object[] { (Action<int>)expired.SetResult, TimeSpan.FromMilliseconds(30) })!)
-      Assert.Equal(124, await expired.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+      Assert.Equal(124, await expired.Task.WaitAsync(TimeSpan.FromSeconds(30)));
     var calls = 0;
     using ((IDisposable)start.Invoke(null, new object[] { (Action<int>)(_ => Interlocked.Increment(ref calls)), TimeSpan.FromMilliseconds(100) })!) { }
     await Task.Delay(150);

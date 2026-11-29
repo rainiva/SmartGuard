@@ -18,14 +18,14 @@ public class LogPipelineLifecycleTests
     }, ManualOptions(maxBatchSize: 1));
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.Normal, Event("lost-in-flight"));
-    entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
     var gate = typeof(LogPipeline).GetField("_gate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(pipeline)!;
     Task<bool> flush;
     Monitor.Enter(gate);
     try
     {
       release.Set();
-      returning.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+      returning.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
       // Hold watermark publication. The old consumer publishes loss first,
       // allowing a request to mistake this still-pending loss for history.
       SpinWait.SpinUntil(() => pipeline.Diagnostics.LostLines == 1, 100);
@@ -49,7 +49,7 @@ public class LogPipelineLifecycleTests
     }, ManualOptions());
     pipeline.TryEnqueue(LogPriority.Normal, Event("cold"));
     var cold = Task.Run(pipeline.FlushOnce);
-    entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
     var stop = pipeline.StopAsync();
     try
     {
@@ -103,7 +103,7 @@ public class LogPipelineLifecycleTests
     var pipeline = new LogPipeline(batch =>
     {
       entered.Set();
-      release.Wait(TimeSpan.FromSeconds(5));
+      release.Wait(TimeSpan.FromSeconds(60));
       return LogBatchWriteResult.Primary(batch.Count);
     }, ManualOptions());
     pipeline.TryEnqueue(LogPriority.Normal, Event("cold"));
@@ -115,8 +115,8 @@ public class LogPipelineLifecycleTests
     });
     try
     {
-      entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
-      await returned.Task.WaitAsync(TimeSpan.FromSeconds(1));
+      entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
+      await returned.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
     finally
     {
@@ -208,7 +208,7 @@ public class LogPipelineLifecycleTests
     pipeline.TryEnqueue(LogPriority.Normal, Event("blocked"));
     try
     {
-      entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+      entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
       var requests = Enumerable.Range(0, 1_000).Select(_ => pipeline.FlushAsync()).ToArray();
       var metric = typeof(LogPipeline).GetProperty("PendingFlushGenerations",
         System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);

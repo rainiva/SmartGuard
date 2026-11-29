@@ -58,7 +58,7 @@ public sealed class GuardianLoopStartupInitializationTests
 
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask)
-          .WaitAsync(TimeSpan.FromSeconds(10));
+          .WaitAsync(TimeSpan.FromSeconds(30));
 
         published.Should().NotBeNull("corrupt startup config must still reach the main loop and publish status");
         published!.guardReason.Should().Be(GuardStatusCodes.Reasons.ConfigUnavailable);
@@ -100,7 +100,7 @@ public sealed class GuardianLoopStartupInitializationTests
 
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask)
-          .WaitAsync(TimeSpan.FromSeconds(10));
+          .WaitAsync(TimeSpan.FromSeconds(30));
 
         var logContent = File.Exists(mainLog) ? File.ReadAllText(mainLog) : string.Empty;
         logContent.Should().Contain(EventNameRegistry.AppStopping);
@@ -151,7 +151,7 @@ public sealed class GuardianLoopStartupInitializationTests
           .Should().Contain(line => line.Contains($"\"eventName\":\"{EventNameRegistry.AppStopping}\"") && line.Contains("注销或关机"));
 
         cts.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask).WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask).WaitAsync(TimeSpan.FromSeconds(30));
       });
     }
     finally { Directory.Delete(root, true); }

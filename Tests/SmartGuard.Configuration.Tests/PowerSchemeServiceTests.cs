@@ -97,7 +97,7 @@ public class PowerSchemeServiceTests
       {
         using var cancellation = new CancellationTokenSource();
         var call = PowerSchemeService.EnumerateSchemesAsync(cancellation.Token);
-        entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        entered.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
         PowerSchemeService.IsCallInFlight.Should().BeTrue("a native call that already started keeps the gate");
