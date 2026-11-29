@@ -15,15 +15,17 @@ public class HighPerformanceBoostTests
     {
       var repo = new GuardConfigRepository(path);
       var activator = new RecordingPowerPlanActivator();
+      // 截止时间由注入时钟计算：结果可精确断言，不受写入到断言之间真实耗时的影响。
+      var clock = new ManualTimerTimeProvider();
 
-      HighPerformanceBoost.Apply(repo, dir, activator, TimeSpan.FromMinutes(45));
+      HighPerformanceBoost.Apply(repo, dir, activator, TimeSpan.FromMinutes(45), clock);
 
       activator.LastGuid.Should().Be(config.ActivePlanGuid);
       var reloaded = repo.TryLoad();
       reloaded.Should().NotBeNull();
       reloaded!.ManualHighPerformanceUntil.Should().NotBeNull();
       reloaded.ManualHighPerformanceUntil!.Value.Should()
-        .BeCloseTo(DateTime.Now.AddMinutes(45), TimeSpan.FromSeconds(5));
+        .Be(clock.GetLocalNow().LocalDateTime.AddMinutes(45));
     }
     finally
     {
