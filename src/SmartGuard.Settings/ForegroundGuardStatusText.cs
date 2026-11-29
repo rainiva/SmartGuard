@@ -18,7 +18,7 @@ internal static class ForegroundGuardStatusText
 
   public static string Describe(StatusPayload? status, DateTimeOffset? nowUtc = null)
   {
-    if (status is null || !GuardStatusFreshness.IsFresh(status.timestamp, nowUtc ?? DateTimeOffset.UtcNow))
+    if (!GuardStatusFreshness.IsFresh(status, nowUtc ?? DateTimeOffset.UtcNow))
       return UnknownText;
 
     if (status.paused)

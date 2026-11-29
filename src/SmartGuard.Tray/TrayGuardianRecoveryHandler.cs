@@ -19,7 +19,7 @@ internal static class TrayGuardianRecoveryHandler
   internal static readonly TimeSpan ManualRestartTimeout = TimeSpan.FromSeconds(60);
 
   internal static bool IsStatusUnavailable(StatusPayload? status, DateTimeOffset nowUtc)
-    => status is null || !GuardStatusFreshness.IsFresh(status.timestamp, nowUtc);
+    => !GuardStatusFreshness.IsFresh(status, nowUtc);
 
   /// <summary>
   /// 手动重启入口可见：失联（状态不可用）或新鲜状态报告停工。存活但停工的 Engine 持续发布新鲜状态，

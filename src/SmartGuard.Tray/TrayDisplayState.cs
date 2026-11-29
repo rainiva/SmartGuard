@@ -17,8 +17,8 @@ internal sealed class TrayDisplayState(Func<DateTimeOffset>? utcNow = null)
   public bool Apply(StatusPayload? status, bool guardianUnavailable = false)
   {
     var now = (utcNow ?? (() => DateTimeOffset.UtcNow))();
-    var fresh = status is not null && GuardStatusFreshness.IsFresh(status.timestamp, now);
-    var healthCode = LogHealthCodes.TrustedCode(status?.logHealth, now);
+    var fresh = GuardStatusFreshness.IsFresh(status, now);
+    var healthCode = LogHealthCodes.TrustedCode(status?.logHealth, now, status?.refreshIntervalSec);
     // Engine 停止后字段不再变化，但时间仍会跨越过期边界，必须撤销旧守护声明。
     if (_hasApplied
         && _lastFresh == fresh
@@ -60,6 +60,7 @@ internal sealed class TrayDisplayState(Func<DateTimeOffset>? utcNow = null)
       && left.foregroundEventsAvailable == right.foregroundEventsAvailable
       && left.logHealth?.Code == right.logHealth?.Code
       && Equals(left.guardHealth, right.guardHealth)
+      && left.refreshIntervalSec == right.refreshIntervalSec
       && left.notificationEvent?.id == right.notificationEvent?.id;
   }
 
@@ -85,6 +86,7 @@ internal sealed class TrayDisplayState(Func<DateTimeOffset>? utcNow = null)
       foregroundEventsAvailable = status.foregroundEventsAvailable,
       logHealth = status.logHealth,
       guardHealth = status.guardHealth,
+      refreshIntervalSec = status.refreshIntervalSec,
       notificationEvent = status.notificationEvent is null
         ? null
         : new NotificationEvent

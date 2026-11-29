@@ -33,5 +33,5 @@ public static class GuardHealthCodes
   /// <summary>只有新鲜状态里登记过的 stalled 才算停工；其余一律不是确定的停工。</summary>
   public static bool IsStalled(StatusPayload? status, DateTimeOffset nowUtc)
     => status?.guardHealth is { Code: Stalled, StalledSinceUtc: not null }
-      && GuardStatusFreshness.IsFresh(status.timestamp, nowUtc);
+      && GuardStatusFreshness.IsFresh(status, nowUtc);
 }

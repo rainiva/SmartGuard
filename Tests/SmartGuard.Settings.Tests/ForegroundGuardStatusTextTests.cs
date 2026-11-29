@@ -123,6 +123,15 @@ public class ForegroundGuardStatusTextTests
   }
 
   [Fact]
+  public void A_long_interval_status_between_refreshes_is_not_unknown()
+  {
+    var status = Fresh(reason: GuardStatusCodes.Reasons.PolicySelected, writtenAt: Now.AddMinutes(-10));
+    status.refreshIntervalSec = 600;
+    ForegroundGuardStatusText.Describe(status, Now).Should().NotBe(ForegroundGuardStatusText.UnknownText,
+      "Settings and Tray share one bound: three declared refresh intervals");
+  }
+
+  [Fact]
   public void Healthy_guard_health_keeps_the_existing_reason_text()
   {
     var status = Fresh(GuardStatusCodes.Sources.None, GuardStatusCodes.Reasons.ProbeFailed);

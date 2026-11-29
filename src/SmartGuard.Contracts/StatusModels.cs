@@ -37,6 +37,11 @@ public sealed class StatusPayload
   public LogHealthStatus? logHealth { get; set; }
   /// <summary>可选守护健康（GUARD-INV-LIVENESS）；旧状态缺字段时未知。</summary>
   public GuardHealthStatus? guardHealth { get; set; }
+  /// <summary>
+  /// 写者声明的实际最长刷新间隔（秒，STATUS-FRESH）：读者据此计算过期上界；
+  /// null/非法 = 旧版 Engine，按 60 秒处理。
+  /// </summary>
+  public int? refreshIntervalSec { get; set; }
 }
 
 public sealed class NotificationEvent

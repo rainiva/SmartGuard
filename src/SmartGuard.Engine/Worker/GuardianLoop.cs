@@ -157,6 +157,7 @@ public sealed partial class GuardianLoop
           _heartbeatSchedule.ResetAfterResume();
 
         var intervalSeconds = ResolveWaitSeconds(directive.ReevaluateAfter);
+        _publisher.NoteWaitInterval(ResolveWaitSeconds(null)); // configured cadence: shortened lifecycle waits are transient
         await RunGuardedCycleAsync(directive, intervalSeconds, cancellationToken);
         DrainGuardObservations();
         TryPublishLogHealth();
