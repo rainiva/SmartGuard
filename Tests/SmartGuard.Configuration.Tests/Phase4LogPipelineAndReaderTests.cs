@@ -32,7 +32,7 @@ public class Phase4LogPipelineAndReaderTests : IDisposable
   }
 
   [Fact]
-  public async Task StatusJsonReader_retries_brief_sharing_violation_and_reads_payload()
+  public void StatusJsonReader_retries_brief_sharing_violation_and_reads_payload()
   {
     var statusPath = Path.Combine(_tempDir, "SmartGuard.status.json");
     File.WriteAllText(
@@ -40,17 +40,19 @@ public class Phase4LogPipelineAndReaderTests : IDisposable
       """{"currentPlan":"平衡","batteryPercent":88,"isOnAC":true}""",
       new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
+    // 持锁者用专用线程而非 Task.Run：开始持锁不依赖线程池调度；30 秒只作防挂死兜底。
     using var lockAcquired = new ManualResetEventSlim(false);
-    var holder = Task.Run(() =>
+    var holder = new Thread(() =>
     {
       using var exclusive = new FileStream(statusPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
       lockAcquired.Set();
       Thread.Sleep(20);
-    });
+    }) { IsBackground = true };
+    holder.Start();
 
-    lockAcquired.Wait(TimeSpan.FromSeconds(2)).Should().BeTrue();
+    lockAcquired.Wait(TimeSpan.FromSeconds(30)).Should().BeTrue();
     var payload = StatusJsonReader.TryRead(statusPath);
-    await holder;
+    holder.Join(TimeSpan.FromSeconds(30)).Should().BeTrue();
 
     payload.Should().NotBeNull("短暂的 NTFS 替换/扫描共享冲突应经由极短退避重试恢复，不应立刻返回 null");
     payload!.batteryPercent.Should().Be(88);
