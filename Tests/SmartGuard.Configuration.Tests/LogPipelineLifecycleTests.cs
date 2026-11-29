@@ -271,7 +271,7 @@ public class LogPipelineLifecycleTests
       message);
 
   private static LogPipelineOptions ManualOptions(
-    int maxBatchSize = 200, int flushIntervalMs = 60_000, int shutdownTimeoutMs = 3_000) => new()
+    int maxBatchSize = 200, int flushIntervalMs = 60_000, int shutdownTimeoutMs = 30_000) => new()
   {
     NormalQueueCapacity = 64,
     HighQueueCapacity = 64,

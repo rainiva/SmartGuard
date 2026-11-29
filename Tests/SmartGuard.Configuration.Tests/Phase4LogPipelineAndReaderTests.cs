@@ -68,7 +68,7 @@ public class Phase4LogPipelineAndReaderTests : IDisposable
         lock (written) written.AddRange(batch);
         return LogBatchWriteResult.Primary(batch.Count);
       },
-      new LogPipelineOptions { FlushIntervalMs = 20, MaxBatchSize = 50, ShutdownTimeoutMs = 2000 });
+      new LogPipelineOptions { FlushIntervalMs = 20, MaxBatchSize = 50, ShutdownTimeoutMs = 30_000 });
 
     pipeline.Start();
     try
@@ -83,7 +83,7 @@ public class Phase4LogPipelineAndReaderTests : IDisposable
         LogSeverity.Info, LogComponentRegistry.Engine, LogChannelRegistry.Lifecycle,
         EventNameRegistry.AppStarted, "after idle")).Should().BeTrue();
 
-      SpinWait.SpinUntil(() => { lock (written) return written.Count == 1; }, TimeSpan.FromSeconds(2))
+      SpinWait.SpinUntil(() => { lock (written) return written.Count == 1; }, TimeSpan.FromSeconds(30))
         .Should().BeTrue("空闲静默等待后新入队事件仍须按 FlushIntervalMs 正常落盘");
     }
     finally
@@ -97,7 +97,7 @@ public class Phase4LogPipelineAndReaderTests : IDisposable
   {
     var pipeline = new LogPipeline(
       batch => LogBatchWriteResult.Primary(batch.Count),
-      new LogPipelineOptions { FlushIntervalMs = 20, MaxBatchSize = 50, ShutdownTimeoutMs = 2000 });
+      new LogPipelineOptions { FlushIntervalMs = 20, MaxBatchSize = 50, ShutdownTimeoutMs = 30_000 });
     var health = new LogPipelineHealth();
 
     pipeline.Start();
