@@ -53,6 +53,9 @@ public class LogPipelineStatusTests
   public async Task SampleLogHealth_degrades_when_consumer_stalls_with_pending_items()
   {
     var clock = new FakeClock();
+    // 停工判定由注入时钟推进；真实等待只作防挂死兜底。阻塞的写入在测试显式释放前不会自行结束，
+    // 否则调度延迟可能让它提前释放，使“停工”断言随机翻转。
+    var hangGuard = TimeSpan.FromSeconds(30);
     using var blockEntered = new ManualResetEventSlim(false);
     using var releaseBlock = new ManualResetEventSlim(false);
     var firstWrite = 0;
@@ -63,11 +66,11 @@ public class LogPipelineStatusTests
         if (Interlocked.Increment(ref firstWrite) == 2)
         {
           blockEntered.Set();
-          releaseBlock.Wait(TimeSpan.FromSeconds(5));
+          releaseBlock.Wait(hangGuard * 2);
         }
         return LogBatchWriteResult.Primary(batch.Count);
       },
-      new LogPipelineOptions { FlushIntervalMs = 20, ShutdownTimeoutMs = 2000 },
+      new LogPipelineOptions { FlushIntervalMs = 20, ShutdownTimeoutMs = (int)hangGuard.TotalMilliseconds },
       clock);
 
     pipeline.Start();
@@ -82,7 +85,7 @@ public class LogPipelineStatusTests
       // Enqueue a batch that blocks inside WriteBatch, then enqueue another pending record.
       pipeline.TryEnqueue(LogPriority.Normal, LogEventFactory.Create(LogSeverity.Info,
         LogComponentRegistry.Engine, LogChannelRegistry.Lifecycle, EventNameRegistry.HeartbeatTick, "in-flight"));
-      blockEntered.Wait(TimeSpan.FromSeconds(3)).Should().BeTrue();
+      blockEntered.Wait(hangGuard).Should().BeTrue();
       pipeline.TryEnqueue(LogPriority.Normal, LogEventFactory.Create(LogSeverity.Info,
         LogComponentRegistry.Engine, LogChannelRegistry.Lifecycle, EventNameRegistry.HeartbeatTick, "stuck-queued"));
 
