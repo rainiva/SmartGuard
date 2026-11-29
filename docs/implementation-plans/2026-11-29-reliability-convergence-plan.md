@@ -105,6 +105,24 @@
 | F4 | 门禁：架构测试禁止已注入 `TimeProvider` 的类型直接创建定时器；测试中真实等待以基线清单管理，只许减少 | 门禁测试存在并通过；基线清单入库 |
 | F5 | 验收：完整 `Run-Tests.ps1` 连续 3 次全绿（含 Tray / Installer 集成层），并补测 Settings.Tests 负载表现 | 三次 summary JSON 均为 Passed |
 
+### 3.4 前置阶段结果（2026-11-29）
+
+| 批次 | 结果 |
+|---|---|
+| F0 | 稳定性门禁新增 `-CpuLoadProcesses`（契约 `STABILITY-CPU-LOAD`） |
+| F1 | 健康上报定时器改走注入时钟；`Flush_confirms` 改为按顺序判断 |
+| F2 | B 类 9 项逐项修复；负载复测中修复项均 0 失败 |
+| F3 | 按 [ADR 0002](../decisions/0002-timing-sensitive-tests.md)：进程运行器截止时间改走注入时钟，C1 用例改为“先等真实信号再推进虚拟时间”（负载下进程类失败 26 → 0）；C2 耗时预算迁入 `Category=Performance`，新增 `performance-nightly` 定时作业 |
+| 附带 | 亮度恢复预算、手动高性能截止时间改走注入时钟；诊断包发布增加瞬态共享冲突有界重试（生产缺陷） |
+| F4 | `RealTimeUsageRatchetArchitectureTests`（契约 `TIME-REAL-RATCHET`）：生产 5 处、测试 47 处真实计时只许减少 |
+| F5 | 完整 `Run-Tests.ps1` 连续 3 次全绿：每次 Pester 163/163、.NET 2254/2254、Tray Integration 2/2、Installer Integration 9/9，退出码 0；每次结束后 SmartGuard 均自动恢复 |
+
+未完成 / 未验证：
+- `Settings.Tests` 的负载表现：**NOT RUN**。
+- `performance-nightly` 在 CI 上的实际运行：**NOT RUN**（定时触发只在默认分支生效）。
+- 负载门禁下 Configuration.Tests 6 次中最近一轮仍有 2 次各失败 1 项，均已修复，修复后尚未在负载下复测。
+- 已登记待办：`SmartGuardLogWriter.Supplemental.cs` 的 `File.Replace(…, null)` 与审计 P0-2 同类；手动高性能截止时间以本地墙钟持久化（审计 P2-13）；生产 5 处真实计时可继续下调。
+
 F1 完成后即可恢复阶段 0、阶段 1 的推进；F2–F5 可与阶段 1 交替进行，但阶段 1 每项的“完整 `Run-Tests.ps1` 通过”须在 F5 达成后补齐。
 
 ---
