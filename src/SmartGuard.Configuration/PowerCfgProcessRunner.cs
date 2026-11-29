@@ -9,6 +9,7 @@ internal static class PowerCfgProcessRunner
   private static readonly Encoding ConsoleEncoding = CreateConsoleEncoding();
   private static readonly AsyncLocal<Action?> AfterTerminationRequest = new();
   private static readonly AsyncLocal<TaskScheduler?> ReaderScheduler = new();
+  private static readonly TimeSpan SettleWait = TimeSpan.FromMilliseconds(250);
 
   // Test-only: runs after the termination request and before the 250ms settle wait, to fix race timing.
   internal static void UseAfterTerminationRequestForTests(Action? hook) => AfterTerminationRequest.Value = hook;
@@ -28,25 +29,30 @@ internal static class PowerCfgProcessRunner
     string arguments,
     TimeSpan timeout,
     CancellationToken cancellationToken = default,
-    bool retainUnconfirmed = false)
-    => RunProcessCoreAsync(fileName, arguments, timeout, cancellationToken, retainUnconfirmed);
+    bool retainUnconfirmed = false,
+    TimeProvider? timeProvider = null)
+    => RunProcessCoreAsync(fileName, arguments, timeout, cancellationToken, retainUnconfirmed,
+      timeProvider ?? TimeProvider.System);
 
   private static async Task<PowerCfgCommandResult> RunProcessCoreAsync(
     string fileName,
     string arguments,
     TimeSpan timeout,
     CancellationToken cancellationToken,
-    bool retainUnconfirmed)
+    bool retainUnconfirmed,
+    TimeProvider time)
   {
-    var elapsed = Stopwatch.StartNew();
+    // 截止时间、终止后的收尾等待与耗时统计共用注入的 TimeProvider（默认系统时钟）；
+    // 子进程启动、退出与管道 EOF 仍是真实 OS 事件，时钟只决定“截止何时到达”。
+    var startedAt = time.GetTimestamp();
     PowerCfgCommandResult Result(bool started, string failure, bool confirmed = true, int? exitCode = null,
       string output = "", string error = "") => new(started, failure == "timed-out", exitCode, output, error)
-      { FailureKind = failure, TerminationConfirmed = confirmed, ElapsedMilliseconds = elapsed.ElapsedMilliseconds };
+      { FailureKind = failure, TerminationConfirmed = confirmed, ElapsedMilliseconds = (long)time.GetElapsedTime(startedAt).TotalMilliseconds };
 
     if (cancellationToken.IsCancellationRequested)
       return Result(false, "cancelled");
 
-    using var timeoutCts = new CancellationTokenSource(timeout);
+    using var timeoutCts = new CancellationTokenSource(timeout, time);
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, cancellationToken);
     var psi = new ProcessStartInfo(fileName, arguments)
     {
@@ -120,7 +126,7 @@ internal static class PowerCfgProcessRunner
     var killSucceeded = TryKill(proc);
     AfterTerminationRequest.Value?.Invoke();
     // Readers keep running through the settle wait: the proof is EOF on both pipes after the child exited.
-    await Task.WhenAny(completion, Task.Delay(250)).ConfigureAwait(false);
+    await Task.WhenAny(completion, Task.Delay(SettleWait, time)).ConfigureAwait(false);
     // Observe every reader/exit failure even if an OS pipe cannot settle inside the cleanup budget.
     _ = completion.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
       TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);

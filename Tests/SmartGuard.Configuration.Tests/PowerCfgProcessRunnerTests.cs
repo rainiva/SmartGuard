@@ -15,6 +15,26 @@ public class PowerCfgProcessRunnerTests
         result.FailureKind.Should().Be("cancelled");
     }
 
+    [Fact]
+    public async Task RunProcess_deadline_and_elapsed_follow_the_injected_clock()
+    {
+        // 截止时间只由注入时钟决定：真实时间流逝再久也不会超时；推进虚拟时间到截止点才超时。
+        var clock = new ManualTimerTimeProvider();
+        var run = PowerCfgProcessRunner.RunProcessAsync("cmd.exe", "/c ping localhost -n 30 > nul",
+            TimeSpan.FromSeconds(1), timeProvider: clock);
+
+        // 反向窗口：真实时间已超过 1 秒截止时间；若截止仍按真实时钟计算，此时必已返回 timed-out。
+        await Task.Delay(TimeSpan.FromMilliseconds(1500));
+        run.IsCompleted.Should().BeFalse("the deadline must not elapse on wall-clock time");
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        result.FailureKind.Should().Be("timed-out");
+        result.TerminationConfirmed.Should().BeTrue();
+        result.CleanupEvidence.Should().Be("confirmed");
+        result.ElapsedMilliseconds.Should().Be(1000, "elapsed is measured on the injected clock");
+    }
+
     [Theory]
     [InlineData("Out")]
     [InlineData("Error")]
