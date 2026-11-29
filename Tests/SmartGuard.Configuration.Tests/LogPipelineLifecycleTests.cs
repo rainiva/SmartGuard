@@ -65,26 +65,30 @@ public class LogPipelineLifecycleTests
   [Fact]
   public async Task Flush_confirms_its_frozen_range_without_waiting_for_later_records()
   {
+    // 区分对错靠顺序而不是时长："later" 的写入在断言 flush 完成之前一直阻塞，
+    // 若 flush 错误地等待 later，它在 finally 释放前不可能完成，测试必然失败。
+    // 所有等待只作防挂死兜底，留足余量，避免线程池繁忙时的调度延迟被误判为失败。
+    var hangGuard = TimeSpan.FromSeconds(30);
     using var firstEntered = new ManualResetEventSlim();
     using var laterEntered = new ManualResetEventSlim();
     using var firstRelease = new ManualResetEventSlim();
     using var laterRelease = new ManualResetEventSlim();
     var pipeline = new LogPipeline(batch =>
     {
-      if (batch[0].Message == "first") { firstEntered.Set(); firstRelease.Wait(TimeSpan.FromSeconds(5)); }
-      else { laterEntered.Set(); laterRelease.Wait(TimeSpan.FromSeconds(5)); }
+      if (batch[0].Message == "first") { firstEntered.Set(); firstRelease.Wait(hangGuard * 2); }
+      else { laterEntered.Set(); laterRelease.Wait(hangGuard * 2); }
       return LogBatchWriteResult.Primary(batch.Count);
-    }, ManualOptions(maxBatchSize: 1));
+    }, ManualOptions(maxBatchSize: 1, shutdownTimeoutMs: (int)(hangGuard * 2).TotalMilliseconds));
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.Normal, Event("first"));
-    firstEntered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    firstEntered.Wait(hangGuard).Should().BeTrue();
     var flush = pipeline.FlushAsync();
     pipeline.TryEnqueue(LogPriority.Normal, Event("later"));
     try
     {
       firstRelease.Set();
-      laterEntered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
-      (await flush.WaitAsync(TimeSpan.FromSeconds(1))).Should().BeTrue();
+      laterEntered.Wait(hangGuard).Should().BeTrue();
+      (await flush.WaitAsync(hangGuard)).Should().BeTrue();
     }
     finally { firstRelease.Set(); laterRelease.Set(); await pipeline.StopAsync(); }
   }
