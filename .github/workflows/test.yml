@@ -158,3 +158,59 @@ jobs:
             .work/test-results/dotnet-test-stability-*.stderr.log
             .work/test-results/stability-*.trx
           if-no-files-found: warn
+
+  performance-nightly:
+    # ADR 0002 C2: performance budgets (Category=Performance) are excluded from the fast/full
+    # correctness gates; this scheduled job is where they run, so they are not silently dropped.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    env:
+      SMARTGUARD_SKIP_INSTALLER_TESTS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CI dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install Pillow
+      - name: Restore and build nightly projects
+        shell: pwsh
+        run: |
+          . ./scripts/Invoke-SmartGuardDotNetTests.ps1
+          $projects = Get-SmartGuardDotNetTestProjectPaths -RepoRoot (Get-Location).Path -Tier nightly
+          foreach ($project in $projects) {
+            dotnet restore $project
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          ./build.cmd Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run performance budgets (no retry)
+        shell: pwsh
+        run: |
+          chcp 65001 | Out-Null
+          . ./scripts/Invoke-SmartGuardDotNetTests.ps1
+          $projects = Get-SmartGuardDotNetTestProjectPaths -RepoRoot (Get-Location).Path -Tier nightly
+          [void](New-Item -ItemType Directory -Path .work/test-results -Force)
+          $failed = @()
+          foreach ($project in $projects) {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($project)
+            dotnet test $project --filter 'Category=Performance' --logger "trx;LogFileName=performance-$name.trx" --results-directory .work/test-results
+            if ($LASTEXITCODE -ne 0) { $failed += $name }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Host "Performance budgets failed: $($failed -join ', ')"
+            exit 1
+          }
+      - name: Upload performance results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-nightly-results
+          path: .work/test-results/performance-*.trx
+          if-no-files-found: warn

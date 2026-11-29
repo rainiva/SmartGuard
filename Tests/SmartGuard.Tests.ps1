@@ -1115,6 +1115,18 @@ print(json.dumps(result))" $icon $officialDir
             $workflow | Should -Match 'windows-latest'
         }
 
+        It 'GitHub Actions runs Performance-category budgets on the schedule instead of dropping them' {
+            # ADR 0002 C2: performance budgets leave the fast/full correctness gates, so a scheduled job must run them.
+            $root = Split-Path -Parent $PSScriptRoot
+            $workflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\test.yml') -Raw -Encoding UTF8
+            $job = if ($workflow -match '(?ms)^  performance-nightly:\r?\n(.*?)(?=^  \S|\z)') { $Matches[1] } else { '' }
+            $job | Should -Not -BeNullOrEmpty -Because 'a dedicated performance-nightly job must exist'
+            $job | Should -Match "github\.event_name == 'schedule'"
+            $job | Should -Match 'Get-SmartGuardDotNetTestProjectPaths[^\r\n]*-Tier nightly'
+            $job | Should -Match "--filter 'Category=Performance'"
+            $job | Should -Match 'upload-artifact'
+        }
+
         It 'installer delegates shell surfaces to InstallCommands instead of owning [Icons]' {
             $root = Split-Path -Parent $PSScriptRoot
             $iss = Get-Content -LiteralPath (Join-Path $root 'installer\SmartGuard.iss') -Raw -Encoding UTF8
