@@ -333,7 +333,7 @@ internal sealed partial class GuardianIterationRunner(
       var planName = ResolvePlanName(current, config, planCatalog, activePlanInfo);
       var writeResult = writeLog(config, LogLevel.Heart,
         GuardianLogMessages.FormatHeartbeat(label, planName, idle, batteryPercent, isOnAc, config.Paused, bright,
-          heartbeatReason, expected, current),
+          heartbeatReason, expected, current, foreground.FailureReason),
         EventNameRegistry.HeartbeatTick, null, null);
       if (writeResult.IsAccepted())
         heartbeatSchedule.MarkAccepted();

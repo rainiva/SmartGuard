@@ -252,7 +252,8 @@ internal sealed class GuardianCycleCoordinator
     var observedAdmission = _state.IsForegroundObserving && admission.Reason == GuardDecisionReason.WaitingForListedProgram
       ? admission with { Reason = GuardDecisionReason.ForegroundObservation } : admission;
     _observations?.ObserveAdmission(observedAdmission, foreground.ExecutablePath, _time.GetUtcNow(),
-      _state.ForegroundObservationPhase, config.ForegroundObservationSec, _state.LastListedProgram);
+      _state.ForegroundObservationPhase, config.ForegroundObservationSec, _state.LastListedProgram,
+      foreground.FailureReason);
 
     var previouslyAdmitted = _state.LastForegroundAdmitted ?? false;
     if (previouslyAdmitted == admission.Admitted)

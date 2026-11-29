@@ -137,4 +137,53 @@ public class ForegroundObservationWindowTests
     { messages.Add(message); return GuardianLogWriteResult.AcceptedByPipeline; });
     messages.Single().Should().Contain("暂未识别当前前台程序").And.NotContain("已切至后台");
   }
+
+  [Fact]
+  public void Unknown_identity_reason_change_alone_does_not_repeat_the_admission_log()
+  {
+    var tracker = new GuardObservationTracker();
+    var messages = new List<string>();
+    GuardianLogWriteResult Write(GuardConfig? _, SmartGuard.Engine.Infrastructure.LogLevel __, string message, string ___,
+      IReadOnlyDictionary<string, System.Text.Json.JsonElement>? ____, DateTimeOffset? _____)
+    { messages.Add(message); return GuardianLogWriteResult.AcceptedByPipeline; }
+
+    tracker.ObserveAdmission(new(false, GuardDecisionReason.ForegroundIdentityUnknown), null,
+      DateTimeOffset.UtcNow, identityFailureReason: "前台窗口为空");
+    tracker.Drain(Config(), Write);
+    tracker.ObserveAdmission(new(false, GuardDecisionReason.ForegroundIdentityUnknown), null,
+      DateTimeOffset.UtcNow, identityFailureReason: "查询期间前台窗口已切换");
+    tracker.Drain(Config(), Write);
+
+    messages.Should().ContainSingle().Which.Should().Be("暂未识别当前前台程序（前台窗口为空），等待下次检测");
+  }
+
+  [Fact]
+  public void Unknown_identity_execution_reason_change_alone_does_not_repeat_the_state_log()
+  {
+    var tracker = new GuardObservationTracker();
+    var messages = new List<string>();
+    GuardianLogWriteResult Write(GuardConfig? _, SmartGuard.Engine.Infrastructure.LogLevel __, string message, string ___,
+      IReadOnlyDictionary<string, System.Text.Json.JsonElement>? ____, DateTimeOffset? _____)
+    { messages.Add(message); return GuardianLogWriteResult.AcceptedByPipeline; }
+
+    tracker.ObserveExecution(GuardStatusCodes.Sources.None, GuardStatusCodes.Reasons.ForegroundIdentityUnknown,
+      null, null, "not-attempted", DateTimeOffset.UtcNow, identityFailureReason: "前台窗口为空");
+    tracker.Drain(Config(), Write);
+    tracker.ObserveExecution(GuardStatusCodes.Sources.None, GuardStatusCodes.Reasons.ForegroundIdentityUnknown,
+      null, null, "not-attempted", DateTimeOffset.UtcNow, identityFailureReason: "查询期间前台窗口已切换");
+    tracker.Drain(Config(), Write);
+
+    messages.Should().ContainSingle().Which.Should().Be("暂未识别当前程序（前台窗口为空），保持当前计划");
+  }
+
+  [Fact]
+  public void Unknown_identity_without_a_collection_reason_keeps_the_plain_message()
+  {
+    var tracker = new GuardObservationTracker();
+    var messages = new List<string>();
+    tracker.ObserveAdmission(new(false, GuardDecisionReason.ForegroundIdentityUnknown), null, DateTimeOffset.UtcNow);
+    tracker.Drain(Config(), (_, _, message, _, _, _) =>
+    { messages.Add(message); return GuardianLogWriteResult.AcceptedByPipeline; });
+    messages.Should().ContainSingle().Which.Should().Be("暂未识别当前前台程序，等待下次检测");
+  }
 }

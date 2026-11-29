@@ -63,6 +63,41 @@ public sealed class GuardRuleLoggingTests : IDisposable
   }
 
   [Fact]
+  public async Task Unknown_foreground_identity_logs_name_the_collection_failure_reason()
+  {
+    var config = GuardConfig.CreateDefault(_root);
+    config.ForegroundRestrictionEnabled = true;
+    config.ForegroundProgramPaths = [@"C:\Private\wps.exe"];
+    config.HeartbeatIntervalMin = 1;
+    var clock = new ManualTimeProvider();
+    var events = new List<Observed>();
+    var tracker = new GuardObservationTracker();
+    var state = new GuardianLoopIterationState { PlanCatalog = new Dictionary<Guid, string>() };
+    var runner = new GuardianIterationRunner(new IdleTracker(), new BrightnessService(),
+      new StatusPublisher(Path.Combine(_root, "status.json")), () => GuardConfigReadResult.FromConfig(config),
+      (_, level, message, name, properties, at) =>
+      {
+        events.Add(new(name, level, message, properties ?? new Dictionary<string, JsonElement>(), at ?? clock.GetUtcNow()));
+        return GuardianLogWriteResult.AcceptedByPipeline;
+      }, _ => { }, () => false, new HeartbeatSchedule(), readIdleSeconds: () => 0,
+      readBatteryInfo: _ => (90, true),
+      readCurrentPlan: () => new(true, new PowerSchemeInfo(config.ActivePlanGuid, null), PowerPlanFailureKind.None, ""),
+      applyPlan: (target, _) => Task.FromResult(new PowerPlanApplyResult(true, target, target, PowerPlanFailureKind.None, "")),
+      timeProvider: clock, readForeground: () => ForegroundObservation.Unidentified("前台窗口为空"), readBrightness: () => -1,
+      observationTracker: tracker);
+
+    await runner.RunAsync(state, GuardianIterationContext.Running, CancellationToken.None);
+    tracker.Drain(config, Capture(events));
+
+    events.Should().ContainSingle(x => x.Name == EventNameRegistry.ForegroundAdmissionChanged)
+      .Which.Message.Should().Be("暂未识别当前前台程序（前台窗口为空），等待下次检测");
+    events.Should().ContainSingle(x => x.Name == EventNameRegistry.GuardStateChanged)
+      .Which.Message.Should().Be("暂未识别当前程序（前台窗口为空），保持当前计划");
+    events.Should().ContainSingle(x => x.Name == EventNameRegistry.HeartbeatTick)
+      .Which.Message.Should().Contain("（暂未识别当前程序：前台窗口为空，暂不调整）");
+  }
+
+  [Fact]
   public async Task Listed_program_already_at_target_records_admission_without_applying_or_probing_again()
   {
     var config = GuardConfig.CreateDefault(_root);

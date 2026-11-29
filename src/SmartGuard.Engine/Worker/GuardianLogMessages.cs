@@ -14,7 +14,8 @@ public static class GuardianLogMessages
     int brightness,
     string? guardReason = null,
     Guid? targetPlanGuid = null,
-    Guid? actualPlanGuid = null)
+    Guid? actualPlanGuid = null,
+    string? foregroundFailureReason = null)
   {
     var pwr = isOnAc ? "插电" : "电池";
     var brightPart = brightness >= 0 ? $"亮度 {brightness}%" : "亮度未知";
@@ -30,7 +31,9 @@ public static class GuardianLogMessages
       GuardStatusCodes.Reasons.Paused => "守护已暂停",
       GuardStatusCodes.Reasons.WaitingForListedProgram => "未使用名单程序，暂不调整",
       GuardStatusCodes.Reasons.ForegroundObservation => "程序退出观察中，暂不调整",
-      GuardStatusCodes.Reasons.ForegroundIdentityUnknown => "暂未识别当前程序，暂不调整",
+      GuardStatusCodes.Reasons.ForegroundIdentityUnknown => string.IsNullOrWhiteSpace(foregroundFailureReason)
+        ? "暂未识别当前程序，暂不调整"
+        : $"暂未识别当前程序：{foregroundFailureReason}，暂不调整",
       GuardStatusCodes.Reasons.ForegroundListEmpty => "程序名单为空，暂不调整",
       GuardStatusCodes.Reasons.ForegroundProgramPathsInvalid => "程序名单配置有误，暂不调整",
       GuardStatusCodes.Reasons.ConfigUnavailable => "无法读取配置，暂不调整",

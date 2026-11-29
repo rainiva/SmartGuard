@@ -19,6 +19,9 @@ internal sealed class GuardObservationTracker
   private Admission? _pendingAdmission, _acceptedAdmission;
   private Execution? _pendingExecution, _acceptedExecution;
   private DateTimeOffset _admissionAt, _executionAt;
+  // Captured with the admission it explains; deliberately outside Admission equality so a
+  // changing collection reason alone never repeats the same "identity unknown" log.
+  private string? _admissionFailureReason, _executionFailureReason;
   private bool _admissionDirty, _executionDirty;
   private string? _fingerprint, _gate, _minimumLevel;
   private string? _reportedRuleFingerprint, _pendingRuleFingerprint;
@@ -53,7 +56,8 @@ internal sealed class GuardObservationTracker
   }
 
   public void ObserveAdmission(ForegroundAdmission admission, string? programFileName, DateTimeOffset observedAtUtc,
-    string? observationPhase = null, int? observationSeconds = null, string? lastListedProgram = null)
+    string? observationPhase = null, int? observationSeconds = null, string? lastListedProgram = null,
+    string? identityFailureReason = null)
   {
     if (admission.Reason is not (GuardDecisionReason.ForegroundMatched or GuardDecisionReason.WaitingForListedProgram
       or GuardDecisionReason.ForegroundObservation)) observationPhase = null;
@@ -65,6 +69,8 @@ internal sealed class GuardObservationTracker
     {
       _pendingAdmission = next;
       _admissionAt = observedAtUtc;
+      _admissionFailureReason = admission.Reason == GuardDecisionReason.ForegroundIdentityUnknown
+        ? identityFailureReason : null;
       // Even A→B can invalidate an unaccepted full result observed under A.
       // Repeated identical held observations must retain the original time.
       _pendingExecution = null;
@@ -76,10 +82,15 @@ internal sealed class GuardObservationTracker
   public void ClearAdmission() { _pendingAdmission = null; _admissionDirty = false; }
 
   public void ObserveExecution(string source, string reason, Guid? target, Guid? actual, string action, DateTimeOffset observedAtUtc,
-    string? failureKind = null)
+    string? failureKind = null, string? identityFailureReason = null)
   {
     var next = new Execution(source, reason, target, actual, action, failureKind);
-    if (next != _pendingExecution) { _pendingExecution = next; _executionAt = observedAtUtc; }
+    if (next != _pendingExecution)
+    {
+      _pendingExecution = next;
+      _executionAt = observedAtUtc;
+      _executionFailureReason = reason == GuardStatusCodes.Reasons.ForegroundIdentityUnknown ? identityFailureReason : null;
+    }
     _executionDirty = next != _acceptedExecution;
   }
 
@@ -127,7 +138,9 @@ internal sealed class GuardObservationTracker
         ? $"检测到前台程序“{FriendlyProgram(admission.Name)}”（规则 #{matched + 1}），开始自动守护"
         : admission.Reason switch
         {
-          GuardDecisionReason.ForegroundIdentityUnknown => "暂未识别当前前台程序，等待下次检测",
+          GuardDecisionReason.ForegroundIdentityUnknown => string.IsNullOrWhiteSpace(_admissionFailureReason)
+            ? "暂未识别当前前台程序，等待下次检测"
+            : $"暂未识别当前前台程序（{_admissionFailureReason}），等待下次检测",
           GuardDecisionReason.ForegroundListEmpty => "程序名单为空，暂不自动调整",
           GuardDecisionReason.ForegroundProgramPathsInvalid => "程序名单配置有误，请检查路径，暂不自动调整",
           _ => "当前未使用名单程序，暂不调整",
@@ -148,7 +161,7 @@ internal sealed class GuardObservationTracker
       if (execution.Actual is Guid actual) props["actualPlanGuid"] = JsonSerializer.SerializeToElement(actual);
       var result = write(config,
         execution.Reason is GuardStatusCodes.Reasons.ConfigUnavailable or GuardStatusCodes.Reasons.ProbeFailed ? LogLevel.Warn : LogLevel.Info,
-        Describe(execution), EventNameRegistry.GuardStateChanged, props, _executionAt);
+        Describe(execution, _executionFailureReason), EventNameRegistry.GuardStateChanged, props, _executionAt);
       if (Acknowledged(result)) { _acceptedExecution = execution; _executionDirty = false; }
     }
   }
@@ -165,10 +178,12 @@ internal sealed class GuardObservationTracker
     return name.Length <= 128 ? name : name[..125] + "...";
   }
 
-  private static string Describe(Execution value)
+  private static string Describe(Execution value, string? identityFailureReason)
   {
     return value.Reason switch
     {
+      GuardStatusCodes.Reasons.ForegroundIdentityUnknown when !string.IsNullOrWhiteSpace(identityFailureReason)
+        => $"暂未识别当前程序（{identityFailureReason}），保持当前计划",
       GuardStatusCodes.Reasons.ConfigUnavailable => $"无法读取配置（{FailureLabel(value.FailureKind)}），暂不调整计划",
       GuardStatusCodes.Reasons.ProbeFailed => "无法读取当前电源计划，本次不切换",
       GuardStatusCodes.Reasons.Paused => "守护已暂停，保持当前计划",

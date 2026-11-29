@@ -7,6 +7,20 @@ namespace SmartGuard.Engine.Tests;
 public class GuardianLogMessagesTests
 {
   [Fact]
+  public void Heartbeat_for_unknown_foreground_names_the_failure_reason_only_when_known()
+  {
+    GuardianLogMessages.FormatHeartbeat("活跃", "平衡", 1, 90, true, false, -1,
+        GuardStatusCodes.Reasons.ForegroundIdentityUnknown, foregroundFailureReason: "前台窗口为空")
+      .Should().Contain("（暂未识别当前程序：前台窗口为空，暂不调整）");
+    GuardianLogMessages.FormatHeartbeat("活跃", "平衡", 1, 90, true, false, -1,
+        GuardStatusCodes.Reasons.ForegroundIdentityUnknown)
+      .Should().Contain("（暂未识别当前程序，暂不调整）");
+    GuardianLogMessages.FormatHeartbeat("活跃", "平衡", 1, 90, true, false, -1,
+        GuardStatusCodes.Reasons.WaitingForListedProgram, foregroundFailureReason: "前台窗口为空")
+      .Should().NotContain("前台窗口为空");
+  }
+
+  [Fact]
   public void Heartbeat_without_final_target_facts_never_claims_normal_plan()
   {
     GuardianLogMessages.FormatHeartbeat("活跃", "平衡", 1, 90, true, true, -1)
