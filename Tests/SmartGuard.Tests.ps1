@@ -2062,6 +2062,133 @@ function Exit-PesterFileLifecycle {
             }
         }
 
+        It 'stability gate under cpu load starts load once and always stops it even after a failing iteration' {
+            $root = Split-Path -Parent $PSScriptRoot
+            . (Join-Path $root 'scripts\Invoke-TestStabilityGate.ps1')
+            $tempDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('sg-stability-load-' + [guid]::NewGuid().ToString('N'))
+            $resultPath = Join-Path $tempDirectory 'stability.json'
+            [void](New-Item -ItemType Directory -Path $tempDirectory)
+            try {
+                $script:loadEvents = [System.Collections.Generic.List[string]]::new()
+                Mock Start-SmartGuardCpuLoad {
+                    param($Count)
+                    $script:loadEvents.Add("start:$Count")
+                    return @([pscustomobject]@{ Id = 101 }, [pscustomobject]@{ Id = 102 }, [pscustomobject]@{ Id = 103 })
+                }
+                Mock Stop-SmartGuardCpuLoad {
+                    param($Processes)
+                    $script:loadEvents.Add("stop:$(@($Processes).Count)")
+                    return $true
+                }
+                Mock Invoke-SmartGuardStabilityIteration {
+                    param($Project, $Filter, $ResultDirectory, $RunId, $Iteration, $TimeoutSeconds)
+                    $script:loadEvents.Add("iteration:$Iteration")
+                    $failed = $Iteration -eq 2
+                    return [pscustomobject]@{
+                        Result = if ($failed) { 'Failed' } else { 'Passed' }
+                        ExitCode = if ($failed) { 1 } else { 0 }
+                        TrxPath = "synthetic-$Iteration.trx"
+                        Output = ''
+                        Error = if ($failed) { 'synthetic failure under load' } else { '' }
+                    }
+                }
+
+                $gateResult = Invoke-SmartGuardTestStabilityGate `
+                    -Project 'Synthetic.Tests.csproj' `
+                    -Iterations 5 `
+                    -CpuLoadProcesses 3 `
+                    -ResultPath $resultPath
+
+                @($script:loadEvents) | Should -Be @('start:3', 'iteration:1', 'iteration:2', 'stop:3')
+                $gateResult.Result | Should -Be 'Failed'
+                $gateResult.Completed | Should -Be 2
+                $gateResult.CpuLoadProcesses | Should -Be 3
+                $gateResult.CpuLoadStopped | Should -BeTrue
+
+                $diskResult = [System.IO.File]::ReadAllText(
+                    $resultPath,
+                    [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+                $diskResult.CpuLoadProcesses | Should -Be 3
+                $diskResult.CpuLoadStopped | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        It 'stability gate fails when cpu load processes cannot be stopped' {
+            $root = Split-Path -Parent $PSScriptRoot
+            . (Join-Path $root 'scripts\Invoke-TestStabilityGate.ps1')
+            $tempDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('sg-stability-load-leak-' + [guid]::NewGuid().ToString('N'))
+            $resultPath = Join-Path $tempDirectory 'stability.json'
+            [void](New-Item -ItemType Directory -Path $tempDirectory)
+            try {
+                Mock Start-SmartGuardCpuLoad { return @([pscustomobject]@{ Id = 201 }) }
+                Mock Stop-SmartGuardCpuLoad { return $false }
+                Mock Invoke-SmartGuardStabilityIteration {
+                    return [pscustomobject]@{ Result = 'Passed'; ExitCode = 0; TrxPath = 'synthetic.trx'; Output = ''; Error = '' }
+                }
+
+                $gateResult = Invoke-SmartGuardTestStabilityGate `
+                    -Project 'Synthetic.Tests.csproj' `
+                    -Iterations 2 `
+                    -CpuLoadProcesses 1 `
+                    -ResultPath $resultPath
+
+                $gateResult.Completed | Should -Be 2
+                $gateResult.CpuLoadStopped | Should -BeFalse
+                $gateResult.Result | Should -Be 'Failed' -Because 'leaked load processes would distort every later measurement'
+            }
+            finally {
+                Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        It 'stability gate without cpu load never starts load processes' {
+            $root = Split-Path -Parent $PSScriptRoot
+            . (Join-Path $root 'scripts\Invoke-TestStabilityGate.ps1')
+            $tempDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('sg-stability-noload-' + [guid]::NewGuid().ToString('N'))
+            $resultPath = Join-Path $tempDirectory 'stability.json'
+            [void](New-Item -ItemType Directory -Path $tempDirectory)
+            try {
+                Mock Start-SmartGuardCpuLoad { throw 'must not start load' }
+                Mock Stop-SmartGuardCpuLoad { throw 'must not stop load' }
+                Mock Invoke-SmartGuardStabilityIteration {
+                    return [pscustomobject]@{ Result = 'Passed'; ExitCode = 0; TrxPath = 'synthetic.trx'; Output = ''; Error = '' }
+                }
+
+                $gateResult = Invoke-SmartGuardTestStabilityGate `
+                    -Project 'Synthetic.Tests.csproj' `
+                    -Iterations 1 `
+                    -ResultPath $resultPath
+
+                $gateResult.Result | Should -Be 'Passed'
+                $gateResult.CpuLoadProcesses | Should -Be 0
+                Should -Invoke Start-SmartGuardCpuLoad -Times 0 -Exactly
+            }
+            finally {
+                Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        It 'cpu load helpers start real busy processes and leave none running after stop' {
+            $root = Split-Path -Parent $PSScriptRoot
+            . (Join-Path $root 'scripts\Invoke-TestStabilityGate.ps1')
+            $processes = @()
+            try {
+                $processes = @(Start-SmartGuardCpuLoad -Count 2)
+                $processes.Count | Should -Be 2
+                foreach ($process in $processes) { $process.HasExited | Should -BeFalse }
+            }
+            finally {
+                $stopped = Stop-SmartGuardCpuLoad -Processes $processes
+            }
+            $stopped | Should -BeTrue
+            foreach ($process in $processes) {
+                (Get-Process -Id $process.Id -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
+            }
+        }
+
         It 'scheduled-task query rejects unknown native failure instead of capturing Missing' {
             $root = Split-Path -Parent $PSScriptRoot
             . (Join-Path $root 'Tests\Integration\Restore-SmartGuardScheduledTasks.ps1')
