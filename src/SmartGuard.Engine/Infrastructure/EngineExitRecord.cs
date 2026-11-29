@@ -10,10 +10,13 @@ internal static class EngineExitReasons
   public const string Cancelled = "cancelled";
   /// <summary>Ctrl+C / Ctrl+Break on a foreground (dev) Engine.</summary>
   public const string ConsoleCancel = "console-cancel";
+  /// <summary>An elevated caller signalled the stop event (uninstall, manual restart).</summary>
+  public const string StopRequested = "stop-requested";
 
   public static string Describe(string? reason) => reason switch
   {
     ConsoleCancel => "控制台中断",
+    StopRequested => "收到停止请求",
     Cancelled => "已取消",
     _ => "原因未知",
   };

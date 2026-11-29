@@ -28,7 +28,7 @@ public class EngineExitAttributionArchitectureTests
   {
     var loop = SourceScanHelper.ReadSource("src/SmartGuard.Engine/Worker/GuardianLoop.cs");
 
-    loop.IndexOf("LogPreviousRunExit(config);", StringComparison.Ordinal)
+    loop.IndexOf("LogLifecycleDiagnostics(config);", StringComparison.Ordinal)
       .Should().BeGreaterThan(-1)
       .And.BeLessThan(loop.IndexOf("while (!cancellationToken.IsCancellationRequested)", StringComparison.Ordinal));
   }

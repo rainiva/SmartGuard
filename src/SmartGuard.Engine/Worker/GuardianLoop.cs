@@ -130,7 +130,7 @@ public sealed partial class GuardianLoop
       var config = LoadConfig();
       WriteLog(config, LogLevel.Info, "守护服务已启动", EventNameRegistry.AppStarted);
       // Before the first publication overwrites the previous run's enginePid.
-      LogPreviousRunExit(config);
+      LogLifecycleDiagnostics(config);
       // Before the guardian loop and before power notifications: no concurrent round exists yet.
       RunStartupInitialization(config);
 

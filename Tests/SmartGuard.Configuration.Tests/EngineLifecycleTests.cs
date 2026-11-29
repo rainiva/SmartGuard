@@ -82,6 +82,19 @@ public class EngineLifecycleTests
     disableIndex.Should().BeLessThan(endIndex, "应先 /Disable 防止 RestartOnFailure 竞态拉起，再 /End 结束任务");
   }
 
+  [Fact]
+  public void StopForUninstall_requests_a_graceful_engine_stop_before_ending_tasks_and_killing()
+  {
+    var source = ReadEngineLifecycleSource();
+    var start = source.IndexOf("public static void StopForUninstall", StringComparison.Ordinal);
+    start.Should().BeGreaterThan(-1);
+    var method = source[start..source.IndexOf('}', start)];
+
+    var requestIndex = method.IndexOf("RequestEngineStopAndWait()", StringComparison.Ordinal);
+    requestIndex.Should().BeGreaterThan(-1, "uninstall must let the Engine drain before /End or Kill terminate it");
+    requestIndex.Should().BeLessThan(method.IndexOf("EndAndDisableScheduledTasks", StringComparison.Ordinal));
+  }
+
   private static string ReadEngineLifecycleSource()
   {
     var root = Path.GetFullPath(AppContext.BaseDirectory);

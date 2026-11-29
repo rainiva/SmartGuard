@@ -98,6 +98,8 @@ public sealed class GuardianLoopStartupInitializationTests
       await PowerSchemeTestScope.WithNative(native, async () =>
       {
         var loop = new GuardianLoop(root, configPath, statusPath, marker, startupLog, powerCfgBrightnessSupported: false);
+        // A squatted stop channel must be visible at startup: stops will fall back to a forced kill.
+        loop.NoteStopChannelUnavailable("already-exists");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var runTask = Task.Run(() => loop.RunAsync(cts.Token));
 
@@ -119,6 +121,7 @@ public sealed class GuardianLoopStartupInitializationTests
         // Startup attributes the previous run; the clean stop leaves a marker for the next start.
         var attribution = logContent.Split('\n').Single(line => line.Contains($"\"eventName\":\"{EventNameRegistry.PreviousRunExited}\""));
         attribution.Should().Contain("\"severity\":\"Warn\"").And.Contain("\"exitKind\":\"unclean\"").And.Contain("\"previousPid\":4242");
+        logContent.Should().Contain("停止通道不可用（already-exists）");
         var exit = EngineExitRecord.Classify(SmartGuardPaths.EngineExitMarkerFile(root), Environment.ProcessId);
         exit.Kind.Should().Be(PreviousRunExitKind.Clean);
         exit.Reason.Should().Be(EngineExitReasons.Cancelled);

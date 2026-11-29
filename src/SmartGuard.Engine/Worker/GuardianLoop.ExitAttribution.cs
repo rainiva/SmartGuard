@@ -12,16 +12,27 @@ namespace SmartGuard.Engine.Worker;
 public sealed partial class GuardianLoop
 {
   private string? _stopReason;
+  private string? _stopChannelFailure;
 
   /// <summary>Records why the loop is about to be cancelled; the stop path writes it into the exit marker.</summary>
   internal void NoteStopReason(string reason) => Volatile.Write(ref _stopReason, reason);
+
+  /// <summary>Set before <see cref="RunAsync"/> when the stop event could not be owned; logged once at startup.</summary>
+  internal void NoteStopChannelUnavailable(string? failure) => _stopChannelFailure = failure ?? "原因未知";
+
+  private void LogStopChannelUnavailable(GuardConfig? config)
+  {
+    if (_stopChannelFailure is { } failure)
+      WriteLog(config, LogLevel.Warn, $"停止通道不可用（{failure}），停止时将改为强制结束", EventNameRegistry.AppStarted);
+  }
 
   private void WriteExitMarker()
     => EngineExitRecord.TryWrite(SmartGuardPaths.EngineExitMarkerFile(_rootPath), Environment.ProcessId,
       Volatile.Read(ref _stopReason) ?? EngineExitReasons.Cancelled, _observationTime.GetUtcNow());
 
-  private void LogPreviousRunExit(GuardConfig? config)
+  private void LogLifecycleDiagnostics(GuardConfig? config)
   {
+    LogStopChannelUnavailable(config);
     try
     {
       var previousPid = StatusJsonReader.TryRead(_statusPath)?.enginePid;
