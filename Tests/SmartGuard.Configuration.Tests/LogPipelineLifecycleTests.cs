@@ -128,17 +128,20 @@ public class LogPipelineLifecycleTests
   [Fact]
   public async Task Cancellation_is_caller_local_and_late_writer_keeps_resource_ownership()
   {
+    // shutdownTimeoutMs: 100 是被测语义（写入者阻塞时停止必须超时）；其余等待只作防挂死兜底。
+    // 写入者在测试显式释放前始终阻塞，停止超时与调度快慢无关。
+    var hangGuard = TimeSpan.FromSeconds(30);
     using var entered = new ManualResetEventSlim();
     using var release = new ManualResetEventSlim();
     var pipeline = new LogPipeline(batch =>
     {
       entered.Set();
-      release.Wait(TimeSpan.FromSeconds(5));
+      release.Wait(hangGuard * 2);
       return LogBatchWriteResult.Primary(batch.Count);
     }, ManualOptions(maxBatchSize: 1, shutdownTimeoutMs: 100));
     pipeline.Start();
     pipeline.TryEnqueue(LogPriority.High, Event("owned"));
-    entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    entered.Wait(hangGuard).Should().BeTrue();
     using var cancelled = new CancellationTokenSource();
     var cancelledWait = pipeline.FlushAsync(cancelled.Token);
     var otherWait = pipeline.FlushAsync();
@@ -151,7 +154,7 @@ public class LogPipelineLifecycleTests
       // The timeout does not dispose resources still owned by the late consumer.
       await otherWait;
       var consumer = (Task)typeof(LogPipeline).GetField("_consumerTask", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(pipeline)!;
-      await consumer.WaitAsync(TimeSpan.FromSeconds(2));
+      await consumer.WaitAsync(hangGuard);
       pipeline.Diagnostics.WrittenLines.Should().Be(1);
       (await pipeline.StopAsync()).Should().BeFalse("the previously reported stop timeout is not silently rewritten");
     }
