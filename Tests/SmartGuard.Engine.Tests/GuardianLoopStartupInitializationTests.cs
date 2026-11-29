@@ -54,14 +54,7 @@ public sealed class GuardianLoopStartupInitializationTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var runTask = Task.Run(() => loop.RunAsync(cts.Token));
 
-        StatusPayload? published = null;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
-        while (DateTime.UtcNow < deadline && !runTask.IsCompleted)
-        {
-          published = StatusJsonReader.TryRead(statusPath);
-          if (published is not null) break;
-          await Task.Delay(50);
-        }
+        var published = await WaitForStatusAsync(statusPath, runTask, _ => true);
 
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask)
@@ -103,12 +96,7 @@ public sealed class GuardianLoopStartupInitializationTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var runTask = Task.Run(() => loop.RunAsync(cts.Token));
 
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
-        while (DateTime.UtcNow < deadline && !runTask.IsCompleted)
-        {
-          if (StatusJsonReader.TryRead(statusPath)?.enginePid == Environment.ProcessId) break;
-          await Task.Delay(50);
-        }
+        await WaitForStatusAsync(statusPath, runTask, OwnStatus);
 
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask)
@@ -128,5 +116,58 @@ public sealed class GuardianLoopStartupInitializationTests
       });
     }
     finally { Directory.Delete(root, true); }
+  }
+
+  [Fact]
+  public async Task Session_end_records_a_clean_exit_and_flushes_its_stop_event_before_the_process_ends()
+  {
+    var root = Path.Combine(Path.GetTempPath(), "SmartGuardLoopSessionEnd_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    var configPath = SmartGuardPaths.ConfigFile(root);
+    var statusPath = Path.Combine(root, "status.json");
+    var mainLog = SmartGuardPaths.DefaultLogFile(root);
+
+    try
+    {
+      File.WriteAllText(SmartGuardPaths.InitMarkerFile(root), "2026-11-19T00:00:00");
+      var cfg = GuardConfig.CreateDefault(root);
+      cfg.Paused = true;
+      new GuardConfigRepository(configPath).Save(cfg);
+
+      await PowerSchemeTestScope.WithNative(new FakePowrProfNative(), async () =>
+      {
+        var loop = new GuardianLoop(root, configPath, statusPath, SmartGuardPaths.InitMarkerFile(root),
+          Path.Combine(root, "startup.log"), powerCfgBrightnessSupported: false);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runTask = Task.Run(() => loop.RunAsync(cts.Token));
+        await WaitForStatusAsync(statusPath, runTask, OwnStatus);
+
+        // Windows may terminate the process as soon as the handler returns: both facts must already be durable.
+        loop.HandleSessionEnded();
+        var exit = EngineExitRecord.Classify(SmartGuardPaths.EngineExitMarkerFile(root), Environment.ProcessId);
+        exit.Kind.Should().Be(PreviousRunExitKind.Clean);
+        exit.Reason.Should().Be(EngineExitReasons.SessionEnding);
+        File.ReadAllText(mainLog).Split('\n')
+          .Should().Contain(line => line.Contains($"\"eventName\":\"{EventNameRegistry.AppStopping}\"") && line.Contains("注销或关机"));
+
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask).WaitAsync(TimeSpan.FromSeconds(10));
+      });
+    }
+    finally { Directory.Delete(root, true); }
+  }
+
+  private static bool OwnStatus(StatusPayload status) => status.enginePid == Environment.ProcessId;
+
+  /// <summary>Polls until the running loop publishes a matching status (8 s anti-hang bound).</summary>
+  private static async Task<StatusPayload?> WaitForStatusAsync(string statusPath, Task runTask, Func<StatusPayload, bool> matches)
+  {
+    var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
+    while (DateTime.UtcNow < deadline && !runTask.IsCompleted)
+    {
+      if (StatusJsonReader.TryRead(statusPath) is { } status && matches(status)) return status;
+      await Task.Delay(50);
+    }
+    return null;
   }
 }

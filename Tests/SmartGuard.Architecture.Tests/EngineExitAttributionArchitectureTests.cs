@@ -28,7 +28,7 @@ public class EngineExitAttributionArchitectureTests
   {
     var loop = SourceScanHelper.ReadSource("src/SmartGuard.Engine/Worker/GuardianLoop.cs");
 
-    loop.IndexOf("LogLifecycleDiagnostics(config);", StringComparison.Ordinal)
+    loop.IndexOf("StartExitLifecycle(config);", StringComparison.Ordinal)
       .Should().BeGreaterThan(-1)
       .And.BeLessThan(loop.IndexOf("while (!cancellationToken.IsCancellationRequested)", StringComparison.Ordinal));
   }
@@ -51,5 +51,25 @@ public class EngineExitAttributionArchitectureTests
 
     contract.Should().Contain("SmartGuardPaths.EngineExitMarkerFile").And.Contain("ENGINE-INV-EXIT-ATTRIBUTION")
       .And.Contain("PreviousRunExited");
+  }
+
+  [Fact]
+  public void Session_end_handling_is_bounded_and_never_races_the_loop_shutdown()
+  {
+    var attribution = SourceScanHelper.ReadSource("src/SmartGuard.Engine/Worker/GuardianLoop.ExitAttribution.cs");
+    var handler = SourceScanHelper.ExtractMethodBody(attribution, "internal void HandleSessionEnded()");
+
+    handler.IndexOf("WriteExitMarker();", StringComparison.Ordinal).Should().BeGreaterThan(-1)
+      .And.BeLessThan(handler.IndexOf("FlushAsync", StringComparison.Ordinal), "the marker must be durable before any flush");
+    handler.Should().Contain(".Wait(SessionEndFlushBudget)").And.NotContain("Cancel(", "the loop's finally must not race the flush");
+    attribution.Should().Contain("SessionEndFlushBudget = TimeSpan.FromSeconds(2)");
+    attribution.Should().Contain("SessionEndListener.Create(HandleSessionEnded)");
+  }
+
+  [Fact]
+  public void Contract_covers_session_end()
+  {
+    var contract = SourceScanHelper.ReadSource("docs/ARCHITECTURE-CONTRACT.md");
+    contract.Should().Contain("`session-ending`").And.Contain("SessionEndListener").And.Contain("SystemEvents.SessionEnded");
   }
 }

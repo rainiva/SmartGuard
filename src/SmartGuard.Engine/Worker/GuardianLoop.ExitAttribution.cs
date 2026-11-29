@@ -26,6 +26,43 @@ public sealed partial class GuardianLoop
       WriteLog(config, LogLevel.Warn, $"停止通道不可用（{failure}），停止时将改为强制结束", EventNameRegistry.AppStarted);
   }
 
+  /// <summary>Upper bound for the session-end handler's log flush; Windows may end the session once it returns.</summary>
+  internal static readonly TimeSpan SessionEndFlushBudget = TimeSpan.FromSeconds(2);
+
+  /// <summary>
+  /// SystemEvents thread, on a session that is really ending: write the marker first (one small file),
+  /// then admit one AppStopping and flush within <see cref="SessionEndFlushBudget"/>. The loop is not
+  /// cancelled here, so its own finally never races this flush; the process ends with the session.
+  /// </summary>
+  internal void HandleSessionEnded()
+  {
+    NoteStopReason(EngineExitReasons.SessionEnding);
+    WriteExitMarker();
+    try
+    {
+      EnqueueLog(LogLevel.Info, EngineLogEvents.Create(LogLevel.Info, EventNameRegistry.AppStopping,
+        "系统正在注销或关机，守护服务即将结束", properties: new Dictionary<string, JsonElement>
+        {
+          ["stopReason"] = JsonSerializer.SerializeToElement(EngineExitReasons.SessionEnding),
+        }));
+      _logPipeline.FlushAsync().Wait(SessionEndFlushBudget);
+    }
+    catch
+    {
+      // The marker is already durable; a lost flush must never block the end of the session.
+    }
+  }
+
+  /// <summary>Startup diagnostics, then the session-end subscription owned by the loop for its lifetime.</summary>
+  private IDisposable StartExitLifecycle(GuardConfig? config)
+  {
+    LogLifecycleDiagnostics(config);
+    var listener = SessionEndListener.Create(HandleSessionEnded);
+    if (listener.FailureReason is { } failure)
+      WriteLog(config, LogLevel.Warn, $"注销/关机通知不可用（{failure}），关机后将无法确认正常退出", EventNameRegistry.AppStarted);
+    return listener;
+  }
+
   private void WriteExitMarker()
     => EngineExitRecord.TryWrite(SmartGuardPaths.EngineExitMarkerFile(_rootPath), Environment.ProcessId,
       Volatile.Read(ref _stopReason) ?? EngineExitReasons.Cancelled, _observationTime.GetUtcNow());
