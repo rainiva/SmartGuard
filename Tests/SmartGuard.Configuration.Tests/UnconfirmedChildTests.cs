@@ -78,9 +78,26 @@ public class UnconfirmedChildTests(ITestOutputHelper output)
   }
 
   [Fact]
+  public void Confirmation_on_the_exited_and_the_kill_paths_never_proves_an_unfinished_child()
+  {
+    // 正确性：已退出但读取未完成、或仍在运行的子进程，TryConfirm 永不证实。耗时预算见 Performance 层用例。
+    MeasureConfirmation(samples: 20);
+  }
+
+  [Fact]
+  [Trait("Category", "Performance")]
   public void Confirmation_cost_is_constant_on_the_exited_and_the_kill_paths()
   {
-    const int samples = 200;
+    // 耗时预算属于性能断言（ADR 0002 C2），只在 nightly 层运行，不进入 fast/full 正确性门禁。
+    var (exitedCosts, killCosts) = MeasureConfirmation(samples: 200);
+    Report("exited", exitedCosts);
+    Report("kill", killCosts);
+    exitedCosts.Max().Should().BeLessThan(50);
+    killCosts.Max().Should().BeLessThan(50);
+  }
+
+  private static (double[] Exited, double[] Kill) MeasureConfirmation(int samples)
+  {
     var open = new TaskCompletionSource<PipeReadOutcome>();
 
     // Exited path: the child exited but a reader never finished, so every call checks state only.
@@ -129,10 +146,7 @@ public class UnconfirmedChildTests(ITestOutputHelper output)
       }
     }
 
-    Report("exited", exitedCosts);
-    Report("kill", killCosts);
-    exitedCosts.Max().Should().BeLessThan(50);
-    killCosts.Max().Should().BeLessThan(50);
+    return (exitedCosts, killCosts);
   }
 
   private void Report(string path, double[] costs)

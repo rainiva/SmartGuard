@@ -4,7 +4,10 @@ namespace SmartGuard.Tray.Tests;
 
 public class TrayStartupPerformanceTests
 {
+    // 以真实耗时判断“启动不等待外壳注册”，属于性能断言（ADR 0002 C2），只在 nightly 层运行。
+    // 改为确定性验证需要外壳注册可注入（Tray 生产代码改动），未在本次范围内。
     [Fact]
+    [Trait("Category", "Performance")]
     public void TrayApplicationContext_startup_does_not_wait_on_shell_registration()
     {
         var root = Path.Combine(Path.GetTempPath(), "SmartGuardTrayStartup_" + Guid.NewGuid().ToString("N"));

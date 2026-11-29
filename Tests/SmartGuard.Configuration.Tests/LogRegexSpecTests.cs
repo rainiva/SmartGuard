@@ -44,8 +44,23 @@ public class LogRegexSpecTests
   }
 
   [Fact]
+  public void IsMatch_catastrophic_backtracking_reports_timeout()
+  {
+    // 正确性：灾难性回溯被 100ms 匹配超时截断并如实报告。耗时上限见 Performance 层用例。
+    var spec = LogRegexSpec.TryCreate("(a+)+b", ignoreCase: true);
+    spec.IsValid.Should().BeTrue();
+
+    var matched = spec.Spec!.TryIsMatch(new string('a', 30), CancellationToken.None, out var timedOut);
+
+    timedOut.Should().BeTrue();
+    matched.Should().BeFalse("a timed-out match must not be reported as a hit");
+  }
+
+  [Fact]
+  [Trait("Category", "Performance")]
   public void IsMatch_catastrophic_backtracking_times_out_within_100ms()
   {
+    // .NET Regex 匹配超时由运行时真实计时，无法注入时钟；耗时上限属于性能断言（ADR 0002 C2），只在 nightly 层运行。
     var spec = LogRegexSpec.TryCreate("(a+)+b", ignoreCase: true);
     spec.IsValid.Should().BeTrue();
 
