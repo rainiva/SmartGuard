@@ -1,4 +1,5 @@
 using SmartGuard.Configuration;
+using SmartGuard.Contracts;
 
 namespace SmartGuard.Configuration.Tests;
 
@@ -235,6 +236,25 @@ public class LogPipelineLifecycleTests
     using var health = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(pipeline.Diagnostics));
     health.RootElement.GetProperty("ConsumerFailed").GetBoolean().Should().BeTrue();
     health.RootElement.GetProperty("StopFailed").GetBoolean().Should().BeTrue();
+  }
+
+  /// <summary>
+  /// F4 (downgraded): the consumer's outer catch is reachable only by faults outside the writer callback
+  /// (OOM, a future bug). Pin its terminal semantics so it can never become silent: the pipeline stops
+  /// accepting, counts every rejection and reports failed health. Invalid options are the seam-free trigger.
+  /// </summary>
+  [Fact]
+  public void A_consumer_fault_outside_the_writer_is_terminal_but_never_silent()
+  {
+    var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count), ManualOptions(maxBatchSize: -1));
+    pipeline.Start();
+
+    SpinWait.SpinUntil(() => pipeline.State == LogPipelineState.Stopped, TimeSpan.FromSeconds(5))
+      .Should().BeTrue("the faulted consumer must settle into a definite terminal state");
+    pipeline.Diagnostics.ConsumerFailed.Should().BeTrue();
+    pipeline.TryEnqueue(LogPriority.High, Event("after-fault")).Should().BeFalse();
+    pipeline.Diagnostics.DroppedHigh.Should().Be(1, "every rejected record stays counted");
+    pipeline.SampleLogHealth().Code.Should().Be(LogHealthCodes.Failed, "the tray must show that logs may be missing");
   }
 
   private static LogEvent Event(string message)
