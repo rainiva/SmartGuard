@@ -65,7 +65,7 @@ public class RealTimeUsageRatchetArchitectureTests
     ["Tests/SmartGuard.Tray.Tests/StatusStoreCacheTests.cs"] = 2,
     ["Tests/SmartGuard.Tray.Tests/TrayDisplaySettingsCacheTests.cs"] = 2,
     ["Tests/SmartGuard.Tray.Tests/TrayPauseStartupTests.cs"] = 1,
-    ["Tests/SmartGuard.Tray.Tests/TrayRefreshSchedulerTests.cs"] = 3,
+    ["Tests/SmartGuard.Tray.Tests/TrayRefreshSchedulerTests.cs"] = 2,
   };
 
   [Fact]

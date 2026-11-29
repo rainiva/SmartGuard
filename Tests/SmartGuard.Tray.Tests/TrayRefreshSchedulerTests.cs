@@ -198,7 +198,9 @@ public class TrayRefreshSchedulerTests
         public bool TryShow(string title, string body, string tag)
         {
             Entered.Set();
-            Release.Wait(TimeSpan.FromSeconds(15));
+            // 在测试 finally 显式释放前一直挂起（上限远长于测试的 30 秒兜底）：若它自行提前结束，
+            // 被测的 Toast 超时保护即使失效测试也会通过。
+            Release.Wait(TimeSpan.FromSeconds(120));
             return true;
         }
     }
@@ -245,14 +247,15 @@ public class TrayRefreshSchedulerTests
                     _ => Interlocked.Increment(ref uiUpdates),
                     toastTimeout: TimeSpan.FromMilliseconds(200));
 
+                // toastTimeout: 200ms 是被测语义；下面的等待只作防挂死兜底（30 秒），刷新在后台线程执行，
+                // 并行测试进程占用 CPU 时 3 秒内可能尚未被调度。若单飞锁被永久锁死，计数永远到不了 3，仍会失败。
+                var hangGuard = TimeSpan.FromSeconds(30);
                 scheduler.ScheduleRefresh();
-                notifier.Entered.Wait(TimeSpan.FromSeconds(3)).Should().BeTrue();
+                notifier.Entered.Wait(hangGuard).Should().BeTrue();
 
                 // 发起第二次刷新：即使第一次的 WinRT Toast 持续挂起，刷新管线也应在有限超时后释放单飞锁并执行第二次刷新
                 scheduler.ScheduleRefresh();
-                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
-                while (DateTime.UtcNow < deadline && scheduler.RefreshScheduleCountForTests < 3)
-                    Thread.Sleep(25);
+                SpinWait.SpinUntil(() => scheduler.RefreshScheduleCountForTests >= 3, hangGuard);
 
                 scheduler.RefreshScheduleCountForTests.Should().BeGreaterThanOrEqualTo(3,
                     "挂起的 WinRT Toast 调用不得永久锁死 _refreshInFlight，否则托盘状态与守护自恢复会彻底停摆");
