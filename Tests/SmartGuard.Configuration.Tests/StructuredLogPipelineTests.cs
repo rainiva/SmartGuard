@@ -127,10 +127,13 @@ public class StructuredLogPipelineTests
     using var mutex = new Mutex(true, SmartGuardLogWriter.MutexNameForTests(path));
     try
     {
-      var result = false;
-      var writer = Task.Run(() =>
-        result = SmartGuardLogWriter.TryAppendLines(path, new[] { "{\"x\":1}" }, retention));
-      writer.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+      // 互斥锁由测试线程持有到结束（Mutex 对持有线程可重入，必须换线程尝试）。
+      // 用专用线程而非 Task.Run，结果不依赖线程池调度；30 秒只作防挂死兜底。
+      bool? result = null;
+      var writer = new Thread(() =>
+        result = SmartGuardLogWriter.TryAppendLines(path, new[] { "{\"x\":1}" }, retention)) { IsBackground = true };
+      writer.Start();
+      writer.Join(TimeSpan.FromSeconds(30)).Should().BeTrue("the mutex wait inside TryAppendLines must be bounded");
       result.Should().BeFalse("configured log with retention must fail closed when mutex unavailable");
     }
     finally
