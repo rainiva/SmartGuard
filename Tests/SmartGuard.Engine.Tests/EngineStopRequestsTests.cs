@@ -7,7 +7,8 @@ namespace SmartGuard.Engine.Tests;
 /// <summary>ENGINE-INV-STOP-REQUEST（Engine 侧）：停止事件被触发时恰好通知一次；没有通道时注册为空操作。</summary>
 public sealed class EngineStopRequestsTests
 {
-  private static readonly TimeSpan AntiHang = TimeSpan.FromSeconds(10);
+  // Anti-hang only (ADR 0002 class B): the callback runs on the thread pool, which may be starved at test startup.
+  private static readonly TimeSpan AntiHang = TimeSpan.FromSeconds(30);
 
   [Fact]
   public void A_signalled_stop_request_notifies_the_owner()

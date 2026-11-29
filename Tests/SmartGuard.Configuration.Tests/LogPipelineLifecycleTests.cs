@@ -244,13 +244,18 @@ public class LogPipelineLifecycleTests
   /// accepting, counts every rejection and reports failed health. Invalid options are the seam-free trigger.
   /// </summary>
   [Fact]
-  public void A_consumer_fault_outside_the_writer_is_terminal_but_never_silent()
+  public async Task A_consumer_fault_outside_the_writer_is_terminal_but_never_silent()
   {
     var pipeline = new LogPipeline(batch => LogBatchWriteResult.Primary(batch.Count), ManualOptions(maxBatchSize: -1));
     pipeline.Start();
 
-    SpinWait.SpinUntil(() => pipeline.State == LogPipelineState.Stopped, TimeSpan.FromSeconds(5))
-      .Should().BeTrue("the faulted consumer must settle into a definite terminal state");
+    // Definite signal: the consumer task itself completes (its finally owns the Stopped transition).
+    // The bound is an anti-hang guard only; a starved thread pool must not turn into a failure.
+    var consumer = (Task<bool>)typeof(LogPipeline)
+      .GetField("_consumerTask", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+      .GetValue(pipeline)!;
+    (await consumer.WaitAsync(TimeSpan.FromSeconds(30))).Should().BeFalse("the faulted consumer reports an unconfirmed drain");
+    pipeline.State.Should().Be(LogPipelineState.Stopped, "the faulted consumer must settle into a definite terminal state");
     pipeline.Diagnostics.ConsumerFailed.Should().BeTrue();
     pipeline.TryEnqueue(LogPriority.High, Event("after-fault")).Should().BeFalse();
     pipeline.Diagnostics.DroppedHigh.Should().Be(1, "every rejected record stays counted");

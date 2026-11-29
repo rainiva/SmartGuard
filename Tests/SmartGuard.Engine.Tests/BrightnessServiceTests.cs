@@ -16,8 +16,10 @@ public class BrightnessServiceTests
     var events = new List<WmiProbeObservation>();
     var service = new BrightnessService(new WmiProbeProcess((_, _, _, _) =>
     { calls++; return Task.FromResult(new PowerCfgCommandResult(true, false, 0, "SGWMI1|write|ok", "")); }, observe: events.Add));
-    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-    Assert.Equal(-1, await Task.Run(() => service.RestoreWithRetryAsync(50, attempts, delay, stop.Token)).WaitAsync(TimeSpan.FromSeconds(1)));
+    // Anti-hang guards only (ADR 0002 class B): validation needs no wait, but a burst-starved
+    // thread pool may schedule the work late; that must never read as a failure.
+    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    Assert.Equal(-1, await Task.Run(() => service.RestoreWithRetryAsync(50, attempts, delay, stop.Token)).WaitAsync(TimeSpan.FromSeconds(30)));
     Assert.Equal(0, calls);
     Assert.Equal("invalid-parameter", Assert.Single(events).FailureKind);
     Assert.Equal("brightness-restore", events[0].Operation);
