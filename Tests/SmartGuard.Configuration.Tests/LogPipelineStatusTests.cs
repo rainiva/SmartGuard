@@ -9,12 +9,14 @@ public class LogPipelineStatusTests
   public async Task Current_health_recovers_without_erasing_historical_losses_or_drops()
   {
     var mode = 0;
+    // FlushAsync 默认 3 秒内部时限一旦被调度延迟耗尽就返回 false，后续采样会读到尚未写入的状态。
+    // 时限放宽为防挂死兜底，并显式断言每次 flush 的确认结果，不再忽略返回值。
     var pipeline = new LogPipeline(batch => Volatile.Read(ref mode) switch
     {
       1 => new LogBatchWriteResult(0, batch.Count, 0, true),
       2 => LogBatchWriteResult.Failed(batch.Count),
       _ => LogBatchWriteResult.Primary(batch.Count),
-    });
+    }, new LogPipelineOptions { ShutdownTimeoutMs = 30_000 });
     var sample = typeof(LogPipeline).GetMethod("SampleLogHealth");
     sample.Should().NotBeNull();
     JsonElement Read() => JsonSerializer.SerializeToElement(sample!.Invoke(pipeline, [true]));
@@ -22,11 +24,12 @@ public class LogPipelineStatusTests
     pipeline.Start();
     try
     {
-      async Task Write()
+      // 丢失记录时 flush 如实报告未确认（false）；其余情况必须确认写入（true）。
+      async Task Write(bool expectConfirmed = true)
       {
         pipeline.TryEnqueue(LogPriority.Normal, LogEventFactory.Create(LogSeverity.Info,
           LogComponentRegistry.Engine, LogChannelRegistry.Lifecycle, EventNameRegistry.AppStarted, "sample"));
-        await pipeline.FlushAsync();
+        (await pipeline.FlushAsync()).Should().Be(expectConfirmed);
       }
       await Write();
       Read().GetProperty("code").GetString().Should().Be("healthy");
@@ -35,7 +38,7 @@ public class LogPipelineStatusTests
       Read().GetProperty("code").GetString().Should().Be("healthy");
       Volatile.Write(ref mode, 1); await Write();
       Read().GetProperty("code").GetString().Should().Be("degraded");
-      Volatile.Write(ref mode, 2); await Write();
+      Volatile.Write(ref mode, 2); await Write(expectConfirmed: false);
       Read().GetProperty("code").GetString().Should().Be("failed");
       Volatile.Write(ref mode, 0); await Write();
       var recovered = Read();
